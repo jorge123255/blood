@@ -305,6 +305,10 @@ pub enum IntrinsicId {
     /// `simd_swizzle`. Not constant-time in `idx` (the portable fallback may use index-dependent
     /// loads). Appended after `F64RoundTiesEven`.
     SimdPermute,
+    /// Hardware-only AES-128/192/256 block decryption of every whole 16-byte block
+    /// (`(mut dst, rk, src) -> bool`). Appended after `SimdPermute` so existing `IntrinsicId`
+    /// wire ordinals stay unchanged.
+    TryCryptoAesEcbDecrypt,
 }
 
 pub struct Row {
@@ -603,8 +607,9 @@ priv const ROW_SIMD_SAT_USMADD: Row = Row { id: .SimdSatUsmadd, ..ROW_SIMD_MADD 
 priv const ROW_F32_ROUND_TIES_EVEN: Row = Row { id: .F32RoundTiesEven, ..ROW_F32_TRUNC }
 priv const ROW_F64_ROUND_TIES_EVEN: Row = Row { id: .F64RoundTiesEven, ..ROW_F64_TRUNC }
 priv const ROW_SIMD_PERMUTE: Row = Row { id: .SimdPermute, ..ROW_SIMD_SWIZZLE }
+priv const ROW_TRY_CRYPTO_AES_ECB_DECRYPT: Row = Row { id: .TryCryptoAesEcbDecrypt, total: false, deterministic: true, result: .Absent, args: [.BufWrite, .AnyView, .AnyView], writes_elements: true, transient: true, types: [.ByteSlice, .ByteSlice, .ByteSlice], ret: .Bool }
 
-pub const ROWS: [Row; 190] = [
+pub const ROWS: [Row; 191] = [
     ROW_SIZE_OF, ROW_ALIGN_OF, ROW_ATOMIC_ADDR, ROW_ATOMIC_COMPARE_EXCHANGE, ROW_ATOMIC_COMPARE_EXCHANGE_AT, ROW_ATOMIC_FENCE,
     ROW_ATOMIC_FETCH_ADD, ROW_ATOMIC_FETCH_ADD_AT, ROW_ATOMIC_FETCH_AND, ROW_ATOMIC_FETCH_AND_AT, ROW_ATOMIC_FETCH_OR, ROW_ATOMIC_FETCH_OR_AT,
     ROW_ATOMIC_FETCH_SUB, ROW_ATOMIC_FETCH_SUB_AT, ROW_ATOMIC_INTO_INNER, ROW_ATOMIC_LOAD, ROW_ATOMIC_LOAD_AT, ROW_ATOMIC_STORE,
@@ -649,6 +654,7 @@ pub const ROWS: [Row; 190] = [
     ROW_SIMD_SAT_USMADD,
     ROW_F32_ROUND_TIES_EVEN, ROW_F64_ROUND_TIES_EVEN,
     ROW_SIMD_PERMUTE,
+    ROW_TRY_CRYPTO_AES_ECB_DECRYPT,
 ]
 
 /// Packed copy metadata word per intrinsic row, derived at compile time from `ROWS` so
@@ -666,11 +672,11 @@ priv const META_TOTAL: u64 = 1 << 8
 priv const META_DETERMINISTIC: u64 = 1 << 9
 priv const META_TARGET_ABI: u64 = 1 << 10
 
-priv const ROW_META: [u64; 190] = {
-    let out: [u64; 190] = [0; 190]
+priv const ROW_META: [u64; 191] = {
+    let out: [u64; 191] = [0; 191]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
-    for k in 0..190 {
+    for k in 0..191 {
         let r = rows[k]
         let argc = r.args.len()
         let _ = out[if argc <= 10 { 0 } else { out.len }]
@@ -700,8 +706,8 @@ priv const ROW_META: [u64; 190] = {
 
 /// Pure copy 1-byte ordinal-to-id table derived at compile time from `ROWS`, so `from_ordinal`
 /// reads `.rodata` directly without copying or retaining the non-copy `ROWS` array.
-priv const ROW_IDS: [IntrinsicId; 190] = {
-    let out: [IntrinsicId; 190] = [.SizeOf; 190]
+priv const ROW_IDS: [IntrinsicId; 191] = {
+    let out: [IntrinsicId; 191] = [.SizeOf; 191]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
     for k in 0..out.len {
@@ -803,6 +809,7 @@ pub fn row_at(id: IntrinsicId) -> Row {
         .SimdSatUsmadd => ROW_SIMD_SAT_USMADD,
         .F32RoundTiesEven => ROW_F32_ROUND_TIES_EVEN, .F64RoundTiesEven => ROW_F64_ROUND_TIES_EVEN,
         .SimdPermute => ROW_SIMD_PERMUTE,
+        .TryCryptoAesEcbDecrypt => ROW_TRY_CRYPTO_AES_ECB_DECRYPT,
     }
 }
 
@@ -998,6 +1005,7 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
         },
         26 => match text {
             "atomic_compare_exchange_at" => Option.Some(IntrinsicId.AtomicCompareExchangeAt),
+            "try_crypto_aes_ecb_decrypt" => .Some(.TryCryptoAesEcbDecrypt),
             _ => Option.None
         },
         _ => Option.None

@@ -315,6 +315,15 @@ test "try_crypto_aes_ctr_xor and try_crypto_ghash_blocks require mut byte slice 
     assert sn_refused_with("fn bad_gr(mut t: [u8], h: [u8], b: [u8]) -> u8 = @intrinsic(\"try_crypto_ghash_blocks\")", "try_crypto_ghash_blocks", "returns")?
 }
 
+test "try_crypto_aes_ecb_decrypt requires mut byte slice + byte slices -> bool" {
+    assert sn_probe_refusal(sn_probe_def("fn ok_d(mut d: [u8], rk: [u8], s: [u8]) -> bool = @intrinsic(\"try_crypto_aes_ecb_decrypt\")")?) is Option.None
+    assert sn_probe_refusal(sn_probe_def("fn bad_d(d: [u8], rk: [u8], s: [u8]) -> bool = @intrinsic(\"try_crypto_aes_ecb_decrypt\")")?) is Option.Some
+    assert sn_probe_refusal(sn_probe_def("fn bad_dn(mut d: [u8], rk: [u8], iv: [u8], s: [u8]) -> bool = @intrinsic(\"try_crypto_aes_ecb_decrypt\")")?) is Option.Some
+    assert sn_refused_with("fn bad_dt(mut d: [u16], rk: [u8], s: [u8]) -> bool = @intrinsic(\"try_crypto_aes_ecb_decrypt\")", "try_crypto_aes_ecb_decrypt", "parameter 0")?
+    assert sn_refused_with("fn bad_dk(mut d: [u8], rk: [u32], s: [u8]) -> bool = @intrinsic(\"try_crypto_aes_ecb_decrypt\")", "try_crypto_aes_ecb_decrypt", "parameter 1")?
+    assert sn_refused_with("fn bad_dr(mut d: [u8], rk: [u8], s: [u8]) -> u8 = @intrinsic(\"try_crypto_aes_ecb_decrypt\")", "try_crypto_aes_ecb_decrypt", "returns")?
+}
+
 test "try_crypto_sha512_blocks requires mut u64 slice state + byte slice -> bool" {
     assert sn_probe_refusal(sn_probe_def("fn ok_s(mut s: [u64], b: [u8]) -> bool = @intrinsic(\"try_crypto_sha512_blocks\")")?) is Option.None
     assert sn_probe_refusal(sn_probe_def("fn bad_s(s: [u64], b: [u8]) -> bool = @intrinsic(\"try_crypto_sha512_blocks\")")?) is Option.Some

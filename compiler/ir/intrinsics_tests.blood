@@ -248,11 +248,11 @@ priv fn row_eq(a: Row, b: Row) -> bool {
     true
 }
 
-/// Exhaustive 190-row parity check pinning every field of `row_at`, `row_of`, `shape_of`,
+/// Exhaustive 191-row parity check pinning every field of `row_at`, `row_of`, `shape_of`,
 /// `accepts`, `binder_at`, `binder_of`, `caps_of`, `host_caps_of`, `index_of` and `id_of` against `ROWS`.
-test "exhaustive 190-row parity between ROWS and fast metadata / row_at lookups" {
+test "exhaustive 191-row parity between ROWS and fast metadata / row_at lookups" {
     let all: Vec<IntrinsicId> = std.Variants.values()
-    assert ROWS.len() == 190 && all.len() == ROWS.len()
+    assert ROWS.len() == 191 && all.len() == ROWS.len()
     for (name, id, bits) in [("f32_round_ties_even", IntrinsicId.F32RoundTiesEven, 32u8), ("f64_round_ties_even", IntrinsicId.F64RoundTiesEven, 64u8)] {
         assert id_of(name) == .Some(id)
         let r = row_at(id)
@@ -410,6 +410,7 @@ test "try_crypto AES, GHASH, SHA-512, and SHA-1 rows match crypto_sha256_blocks 
     assert sha256.deterministic && !sha256.target_abi && !sha256.total && sha256.writes_elements && sha256.transient && sha256.caps == 0u32
     for (id, name, arity) in [
         (IntrinsicId.TryCryptoAesCtrXor, "try_crypto_aes_ctr_xor", 4u64),
+        (IntrinsicId.TryCryptoAesEcbDecrypt, "try_crypto_aes_ecb_decrypt", 3u64),
         (IntrinsicId.TryCryptoGhashBlocks, "try_crypto_ghash_blocks", 3u64),
         (IntrinsicId.TryCryptoSha512Blocks, "try_crypto_sha512_blocks", 2u64),
         (IntrinsicId.TryCryptoSha1Blocks, "try_crypto_sha1_blocks", 2u64),

@@ -760,6 +760,20 @@ priv fn eval_crypto_aes_ctr_xor(dst_ok: u32, dst_p: compiler.BirPlace, rk_r: u32
     eval_set(mut f, dst_ok, move Val.Bool { b: false })?
 }
 
+/// Validates bounds for `try_crypto_aes_ecb_decrypt` and returns `false` so callers take their
+/// deterministic constant-time software path inside the BIR VM.
+priv fn eval_crypto_aes_ecb_decrypt(dst_ok: u32, dst_p: compiler.BirPlace, rk_r: u32, src_r: u32, bounds: compiler.Bounds, mut f: EvalFrame, h: Heap) fails { Trap, Gap } {
+    let dv = eval_load(dst_p, f, h)?
+    let rk_v = eval_reg(f, rk_r)?; let src_v = eval_reg(f, src_r)?
+    simd_checked_buffer(h, dv)?; simd_checked_buffer(h, rk_v)?; simd_checked_buffer(h, src_v)?
+    let dlen = seq_live_len(h, dv)?
+    let rlen = seq_live_len(h, rk_v)?
+    let slen = seq_live_len(h, src_v)?
+    seq_bounds(f, compiler.Bounds.Checked, rlen == 176u64 || rlen == 208u64 || rlen == 240u64)?
+    seq_bounds(f, bounds, dlen >= slen)?
+    eval_set(mut f, dst_ok, move Val.Bool { b: false })?
+}
+
 /// Validates bounds for `try_crypto_ghash_blocks` and returns `false` so callers take their
 /// deterministic constant-time software path inside the BIR VM.
 priv fn eval_crypto_ghash_blocks(dst_ok: u32, tag_p: compiler.BirPlace, h_r: u32, blocks_r: u32, bounds: compiler.Bounds, mut f: EvalFrame, h: Heap) fails { Trap, Gap } {
