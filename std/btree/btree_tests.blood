@@ -1315,3 +1315,169 @@ test "BTreeMap moves heap-owning linear values and heap keys without dropping or
     }
     assert out_idx == 49
 }
+
+/// The failure a `make` or `modify` closure raises in the entry-helper tests.
+@derive(Copy)
+priv struct BTreeEntryError { priv code: u64 }
+
+priv fn btree_entry_or_fail(mut m: BTreeMap<u64, u64>, k: u64, v: u64) -> u64 fails { BTreeEntryError } {
+    m.get_or_insert_with(k, || -> u64 {
+        if v == 0 { fail BTreeEntryError { code: k } }
+        v
+    })?.to_owned()
+}
+
+priv fn btree_modify_or_fail(mut m: BTreeMap<u64, Vec<u64>>, k: u64, cap: u64) -> bool fails { BTreeEntryError } {
+    m.modify(k, |mut v: Vec<u64>| -> () {
+        v.push(k)
+        if v.len() > cap { fail BTreeEntryError { code: v.len() } }
+    })?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn btree_test_entry_hit_zero_alloc(mut m: BTreeMap<str, BTreeOwnedPayload>, k: str) -> u64 {
+    let id: u64 = m.get_or_insert_with(k.clone(), || -> BTreeOwnedPayload { BTreeOwnedPayload { id: 0, text: "" } }).id
+    let _ = m.modify(k, |mut p: BTreeOwnedPayload| -> () { p.id += 1 })
+    id
+}
+
+test "BTreeMap.get_or_insert_with makes a value only for a missing key and keeps the tree valid" {
+    let m: BTreeMap<u64, u64> = BTreeMap.new()
+    let made: u64 = 0
+    // The first entry goes into an empty tree; a repeat lends it without calling `make`.
+    assert m.get_or_insert_with(50, || -> u64 { made += 1; 500 }).to_owned() == 500
+    assert m.get_or_insert_with(50, || -> u64 { made += 1; 999 }).to_owned() == 500
+    assert made == 1 && m.len() == 1
+    // Shuffled misses and hits across several splits, down to depth three.
+    let state: u64 = 0x5eed
+    for _ in 0..4000 {
+        let k: u64 = btree_test_next_u64(mut state) % 1500
+        let had: Option<u64> = m.get_cloned(k)
+        let before: u64 = made
+        let got: u64 = m.get_or_insert_with(k, || -> u64 { made += 1; k * 7 + 1 }).to_owned()
+        if had is .Some(old) {
+            assert got == old && made == before
+        } else {
+            assert got == k * 7 + 1 && made == before + 1
+        }
+        // What was lent is what a later lookup finds, so the view named the right slot.
+        assert m.get_cloned(k) == Option<u64>.Some(got)
+    }
+    assert m.len() == made
+    assert btree_test_assert_invariants(m, "get-or-insert-random") == 3
+    let keys: Vec<u64> = m.keys_cloned()
+    for i in 1..keys.len() { assert keys[i - 1] < keys[i] }
+    m.for_each(|k: u64, v: u64| { assert (k == 50 && v == 500) || v == k * 7 + 1 })
+
+    // A hit keeps the key already stored and drops the one passed in.
+    let tm: BTreeMap<BTreeTaggedKey, u64> = BTreeMap.new()
+    assert tm.get_or_insert_with(BTreeTaggedKey { key: 7, tag: 1 }, || -> u64 { 11 }).to_owned() == 11
+    assert tm.get_or_insert_with(BTreeTaggedKey { key: 7, tag: 9 }, || -> u64 { 22 }).to_owned() == 11
+    let tkeys: Vec<BTreeTaggedKey> = tm.keys_cloned()
+    assert tkeys.len() == 1 && tkeys[0].tag == 1
+}
+
+test "BTreeMap.get_or_insert_with lends values that are neither Clone nor Copy" {
+    let pm: BTreeMap<str, BTreeOwnedPayload> = BTreeMap.new()
+    // Each key is asked for three times; only the first builds a payload, through every split.
+    for i in 0..360u64 {
+        let k: str = btree_test_padded_key("word", i % 120)
+        let lent: view BTreeOwnedPayload = pm.get_or_insert_with(k, || -> BTreeOwnedPayload {
+            BTreeOwnedPayload { id: i, text: btree_test_heap_str("first", i) }
+        })
+        assert lent.id == i % 120
+        assert lent.text == btree_test_heap_str("first", i % 120)
+    }
+    assert pm.len() == 120
+    let _ = btree_test_assert_invariants(pm, "get-or-insert-owned")
+    // A hit allocates nothing, and the value it lent is the one `modify` then edits.
+    let probe: str = btree_test_padded_key("word", 33)
+    assert btree_test_entry_hit_zero_alloc(mut pm, probe) == 33
+    let assert .Some(cur) = pm.get_view(probe)
+    assert cur.id == 34 && cur.text == btree_test_heap_str("first", 33)
+
+    // An owned copy of a lent heap value is independent of the stored one.
+    let words: BTreeMap<u64, Vec<str>> = BTreeMap.new()
+    let copy: Vec<str> = words.get_or_insert_with(1, || -> Vec<str> { ["stored"] }).to_owned()
+    copy.push("local only")
+    let assert .Some(stored) = words.get_view(1)
+    assert stored.len() == 1 && copy.len() == 2
+}
+
+test "BTreeMap.get_or_insert_with stores linear values and never drops one" {
+    let m: BTreeMap<u64, BTreeTicket> = BTreeMap.new()
+    for i in 0..150u64 {
+        let n: u64 = m.get_or_insert_with(i % 50, || -> BTreeTicket { BTreeTicket { n: i } }).n
+        assert n == i % 50
+    }
+    assert m.len() == 50
+    let punched: Vec<u64> = btree_drain_tickets(move m)
+    assert punched.len() == 50
+    for i in 0..50u64 { assert punched.contains(i) }
+}
+
+test "BTreeMap.get_or_insert_with leaves the map unchanged when make fails" {
+    let m: BTreeMap<u64, u64> = BTreeMap.new()
+    assert (try btree_entry_or_fail(mut m, 5, 0)) is .Err(BTreeEntryError { code: 5 })
+    assert m.is_empty()
+    assert btree_test_assert_invariants(m, "entry-fail-empty") == 0
+    for k in 0..200u64 {
+        assert (try btree_entry_or_fail(mut m, k * 2, k + 1)) is .Ok(_)
+    }
+    // Odd keys are absent: a failing `make` inserts nothing, a full leaf included.
+    for k in 0..200u64 {
+        assert (try btree_entry_or_fail(mut m, k * 2 + 1, 0)) is .Err(BTreeEntryError { code: _ })
+    }
+    assert m.len() == 200
+    let _ = btree_test_assert_invariants(m, "entry-fail-full")
+    // A present key never calls `make`, so a `make` that would fail is not reached.
+    assert (try btree_entry_or_fail(mut m, 10, 0)) is .Ok(6)
+    assert (try btree_entry_or_fail(mut m, 11, 77)) is .Ok(77)
+    assert m.len() == 201
+}
+
+test "BTreeMap.modify edits a present value in place and reports absence" {
+    let empty: BTreeMap<u64, u64> = BTreeMap.new()
+    let calls: u64 = 0
+    assert !empty.modify(1, |mut v: u64| -> () { calls += 1; v = 9 })
+    assert calls == 0 && empty.is_empty()
+
+    // Every key of a depth-three tree, leaf and internal separators alike.
+    let m: BTreeMap<u64, u64> = BTreeMap.new()
+    for k in 0..1200u64 { m.insert(k * 2, k) }
+    for k in 0..1200u64 {
+        assert m.modify(k * 2, |mut v: u64| -> () { calls += 1; v += 1000 })
+        assert !m.modify(k * 2 + 1, |mut v: u64| -> () { calls += 1; v = 0 })
+    }
+    assert calls == 1200
+    for k in 0..1200u64 { assert m.get_cloned(k * 2) == Option<u64>.Some(k + 1000) }
+    assert m.len() == 1200
+    assert btree_test_assert_invariants(m, "modify-u64") == 3
+
+    // A value that is neither Clone nor Copy is edited where it is stored.
+    let pm: BTreeMap<str, BTreeOwnedPayload> = BTreeMap.new()
+    for i in 0..60u64 {
+        pm.insert(btree_test_padded_key("p", i), BTreeOwnedPayload { id: i, text: btree_test_heap_str("t", i) })
+    }
+    assert pm.modify(btree_test_padded_key("p", 31), |mut p: BTreeOwnedPayload| -> () {
+        p.id += 500
+        p.text.push("+edited")
+    })
+    assert !pm.modify(btree_test_padded_key("q", 31), |mut p: BTreeOwnedPayload| -> () { p.id = 0 })
+    let assert .Some(cur) = pm.get_view(btree_test_padded_key("p", 31))
+    assert cur.id == 531 && cur.text.ends_with("+edited")
+    let assert .Some(other) = pm.get_view(btree_test_padded_key("p", 30))
+    assert other.id == 30 && other.text == btree_test_heap_str("t", 30)
+    let _ = btree_test_assert_invariants(pm, "modify-owned")
+}
+
+test "BTreeMap.modify forwards a closure failure and keeps the edits made before it" {
+    let m: BTreeMap<u64, Vec<u64>> = BTreeMap.new()
+    m.insert(3, [])
+    assert (try btree_modify_or_fail(mut m, 3, 2)) is .Ok(true)
+    assert (try btree_modify_or_fail(mut m, 3, 2)) is .Ok(true)
+    assert (try btree_modify_or_fail(mut m, 3, 2)) is .Err(BTreeEntryError { code: 3 })
+    assert (try btree_modify_or_fail(mut m, 4, 0)) is .Ok(false)
+    assert m.get_cloned(3) == Option<Vec<u64>>.Some([3, 3, 3])
+    assert m.len() == 1
+}

@@ -680,6 +680,21 @@ pub fn std.Vec.truncate<T>(mut v: std.Vec<T>, len: u64) {
     v.items.truncate(len)
 }
 
+/// Sets `v`'s length to `new_len`: keeps the first `new_len` items when that is shorter, as
+/// [[std.Vec.truncate]] does, and appends clones of `fill` when it is longer. The last new item is
+/// `fill` itself, so growing by `n` clones `n - 1` times; when nothing is added `fill` is dropped.
+/// A `Vec<u8>` fills in one pass with [[std.Vec.resize_u8]].
+pub fn std.Vec.resize_fill<T: std.Clone>(mut v: std.Vec<T>, new_len: u64, move fill: T) {
+    let cur: u64 = v.items.len()
+    if new_len <= cur {
+        v.items.truncate(new_len)
+        return
+    }
+    v.items.reserve(new_len - cur)
+    for _ in cur + 1..new_len { v.items.push(fill.clone()) }
+    v.items.push(move fill)
+}
+
 /// Reserves once and appends clones of `more`'s items in order, leaving `more` intact.
 pub fn std.Vec.append_cloned<T: std.Clone>(mut v: std.Vec<T>, more: std.Vec<T>) {
     let src: [T] = more.items.slice(0, more.items.len());

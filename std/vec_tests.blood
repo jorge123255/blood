@@ -673,6 +673,75 @@ test "Vec.reverse, slice, and append_cloned preserve contents and isolate copies
     assert n2 == [[3, 4, 5], []]
 }
 
+@budget(max_heap_allocs: 0)
+priv fn resize_shrinks_without_allocating(mut v: Vec<u64>) {
+    v.resize_fill(2, 9)
+    v.resize_fill(2, 9)
+    v.resize_fill(0, 9)
+}
+
+test "Vec.resize_fill truncates, keeps, or appends clones of the fill across lengths" {
+    let v: Vec<u64> = []
+    v.resize_fill(0, 7)
+    assert v.is_empty()
+    v.resize_fill(1, 7)
+    assert v == [7]
+    v.resize_fill(4, 9)
+    assert v == [7, 9, 9, 9]
+    // The same length changes nothing, whatever the fill.
+    v.resize_fill(4, 1)
+    assert v == [7, 9, 9, 9]
+    v.resize_fill(2, 1)
+    assert v == [7, 9]
+    // Regrowing after a truncate overwrites what was cut off.
+    v.resize_fill(5, 3)
+    assert v == [7, 9, 3, 3, 3]
+    std.Vec.resize_fill<u64>(mut v, 0, 0)
+    assert v.is_empty()
+    let room: Vec<u64> = Vec.with_capacity(8)
+    room.push(1)
+    room.push(2)
+    room.push(3)
+    resize_shrinks_without_allocating(mut room)
+    assert room.is_empty()
+    // Every length from every length, past several growth steps.
+    for from in 0..=40u64 {
+        for to in 0..=40u64 {
+            let w: Vec<u64> = [k + 100 for k in 0..from]
+            w.resize_fill(to, 5)
+            assert w.len() == to
+            for k in 0..to { assert w[k] == (if k < from { k + 100 } else { 5 }) }
+        }
+    }
+    let wide: Vec<u8> = [1, 2]
+    wide.resize_fill(4097, 0xab)
+    assert wide.len() == 4097
+    assert wide[0] == 1 && wide[1] == 2 && wide[2] == 0xab && wide[4096] == 0xab
+}
+
+test "Vec.resize_fill gives each new slot its own clone of a heap-owning fill" {
+    let fill = mixed_text(3)
+    let names: Vec<str> = ["first"]
+    names.resize_fill(4, fill.clone())
+    assert names == ["first", fill.clone(), fill.clone(), fill.clone()]
+    // The fill passed in is still the caller's, and the new items do not share storage.
+    names[1].push("!")
+    assert names[2] == fill
+    assert names[3] == fill
+    assert names[1].len() == fill.len() + 1
+    names.resize_fill(1, "unused")
+    assert names == ["first"]
+    let rows: Vec<Vec<u8>> = []
+    rows.resize_fill(3, [1, 2])
+    rows[0].push(3)
+    rows[2].clear()
+    assert rows == [[1, 2, 3], [1, 2], []]
+    let pairs: Vec<BulkPair> = []
+    pairs.resize_fill(3, BulkPair { a: 4, b: 5 })
+    assert pairs.len() == 3
+    assert pairs[2].a == 4 && pairs[2].b == 5
+}
+
 test "Vec.get_view borrows without allocating and get_cloned allocates on hit" {
     let heap_a = owned_text("alpha-0123456789abcdefghij")
     let heap_b = owned_text("ALPHA-0123456789abcdefghij")

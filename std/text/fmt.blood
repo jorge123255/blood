@@ -887,6 +887,71 @@ pub fn std.text.fmt_quoted(x: str) -> str {
     text_into_str(out.into_buf(), len)
 }
 
+/// Appends `x` wrapped in double quotes and escaped the way Rust's `{:?}` prints a `&str`, for
+/// output that has to match a Rust program's byte for byte: `\"`, `\\`, `\n`, `\r`, `\t`, `\0`,
+/// and any other escaped code point as `\u{h}` in lowercase hex with no padding (`\u{1b}`,
+/// `\u{7f}`, `\u{a0}`). A single quote is left as it is. [[std.text.push_quoted]] writes `\xHH`
+/// instead and leaves everything past ASCII alone.
+///
+/// Escaped as `\u{h}`: the C0 controls, DEL, the C1 controls (`U+0080..=U+009F`) and the
+/// `White_Space` code points past ASCII ([[std.text.is_whitespace]]: `U+00A0`, `U+1680`,
+/// `U+2000..=U+200A`, `U+2028`, `U+2029`, `U+202F`, `U+205F`, `U+3000`). Every other code point
+/// is copied as it is. Rust also escapes combining marks (`Grapheme_Extend`), format characters
+/// such as `U+00AD`, `U+200B`, `U+202E` and `U+FEFF`, private-use and unassigned code points;
+/// `std` has no table of those, so this does not, and the two outputs differ on such text.
+pub fn std.text.push_quoted_debug(mut s: str, x: str) {
+    let bs: [u8] = x
+    let n: u64 = bs.len
+    s.push("\"")
+    // `run..i` is text copied as it is; both ends always sit on a scalar boundary.
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = bs[i]
+        if b >= 0x80 {
+            // Only these four lead bytes start a scalar in the escaped set; the rest of a
+            // multi-byte scalar passes one byte at a time.
+            if b != 0xc2 && b != 0xe1 && b != 0xe2 && b != 0xe3 {
+                i += 1
+                continue
+            }
+            let d: std.text.Decoded = std.text.decode_char(x, i)
+            let c: u32 = d.c
+            if c > 0x9f && !std.text.is_whitespace(d.c) {
+                i += d.len
+                continue
+            }
+            if i > run { s.push(x[run..i]) }
+            s.push("\\u{")
+            std.text.push_hex_u64(mut s, c.to_u64(), 1)
+            s.push("}")
+            i += d.len
+            run = i
+            continue
+        }
+        if b >= ' ' && b != 0x7f && b != '"' && b != '\\' {
+            i += 1
+            continue
+        }
+        if i > run { s.push(x[run..i]) }
+        if b == '"' { s.push("\\\"") }
+        else if b == '\\' { s.push("\\\\") }
+        else if b == '\n' { s.push("\\n") }
+        else if b == '\r' { s.push("\\r") }
+        else if b == '\t' { s.push("\\t") }
+        else if b == 0 { s.push("\\0") }
+        else {
+            s.push("\\u{")
+            std.text.push_hex_u64(mut s, b.to_u64(), 1)
+            s.push("}")
+        }
+        i += 1
+        run = i
+    }
+    if n > run { s.push(x[run..n]) }
+    s.push("\"")
+}
+
 /// `x` as text, through its `Show` impl: `std.text.show<i64>(-5)` is `"-5"`. To build a
 /// longer string, call `std.Show.show(x, mut s)` onto one `s` instead.
 pub fn std.text.show<T: std.Show + ?Discard>(x: T) -> str {
