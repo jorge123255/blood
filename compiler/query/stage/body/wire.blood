@@ -34,6 +34,8 @@ pub enum BodyMemberKind {
     /// re-proves each specialization, so the full `blood.Facts` is never packed here.
     /// It keeps no `slot_hashes` either: `inst_env` reads each slot's row by its lineage;
     /// neither does any other sealed kind. Only a pending proof needs to read TypedCore again.
+    /// A template with no generics was already judged once as a closed body is
+    /// (`blood.link.plan_verify_open`), so `blood check` refuses it where every instance would.
     Template {
         cfg: blood.cfg.Cfg
         slot_lineages: Vec<Option<blood.ingest.Lineage>>
@@ -253,6 +255,25 @@ priv fn body_plan_unit_deferred(
 ) -> std.Result<(blood.link.PlanUnitResult, Option<blood.prove.InferHints>), ConductFault> {
     try {
         .Ok(blood.link.plan_unit_defer_infer(checked, args, env, timed)?)
+    } catch {
+        blood.Unsupported { feature, site, rule } => {
+            .Err(body_lower_gap(root, blood.Unsupported { feature, site, rule }))
+        }
+        std.Malformed { at } => .Err(ConductFault.Malformed { stage: FaultStage.Lower, at })
+        compiler.InvalidBir { rule } => .Err(body_invalid_bir_fault(root, rule))
+    }
+}
+
+/// Judge an open body whose types are closed as [[body_plan_unit_deferred]] judges a closed one,
+/// keeping no unit (`blood.link.plan_verify_open`). `.Ok(.None)` leaves the body to its instances.
+priv fn body_verify_open(
+    root: blood.Site,
+    checked: blood.own.CheckedBody,
+    env: blood.Sigs,
+    timed: bool,
+) -> std.Result<Option<blood.link.PlanUnitTiming>, ConductFault> {
+    try {
+        .Ok(blood.link.plan_verify_open(checked, env, timed)?)
     } catch {
         blood.Unsupported { feature, site, rule } => {
             .Err(body_lower_gap(root, blood.Unsupported { feature, site, rule }))

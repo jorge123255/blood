@@ -3,6 +3,12 @@
 /// never made. Each test closes one program through the K2 check verdict (`.Workspace` / `.Access`,
 /// what `blood check` runs) and through the K2 link close (`.Link`, what `blood build` runs) —
 /// cold and warm — and pins both refusals.
+///
+/// Not yet held for every body: a BIR ownership refusal is raised where a body is planned, and
+/// `.Access` plans a closed body and a function open only in its `needs`
+/// (`blood.link.plan_verify_open`). A generic function, a trait `impl` or layer method body, and
+/// a function with `needs` whose call shape depends on the binding are planned per instance, so
+/// check still answers green for a rule only those plans meet.
 namespace blood.query;
 
 priv fn cbp_pkg(root: str, is_root: bool, trust: blood.PackageTrust, entry: str) -> blood.PkgMeta {
@@ -305,6 +311,121 @@ test "check/build parity: a plain entry closes green in both" {
             for mode in [CacheMode.Cold, CacheMode.Incremental] {
                 assert cbp_faults(pkgs, units, "t:t.main", .Some(.Access), "/cbp-cache-check", mode)?.len() == 0u64
                 assert cbp_faults(pkgs, units, "t:t.main", .Some(.Link), "/cbp-cache-build", mode)?.len() == 0u64
+            }
+        }
+    }
+}
+
+/// `judge` rebinds its slice parameter to a part of itself, which only the BIR ownership verifier
+/// refuses (`LenderKilled`). `needs` is the clause on `judge`, `tail` its last expression.
+priv fn cbp_lender_src(needs: str, tail: str) -> str {
+    std.text.join([
+        "namespace t;",
+        "service Gate { fn ping() -> u64; }",
+        "layer Gate.Live: Gate { fn ping() -> u64 { 1u64 } }",
+        "fn judge(mut out: [u8]) -> u64 $needs { out = out[1..3]; $tail }",
+        "fn main() -> u8 {",
+        "    let a: [u8; 4] = [1u8, 2u8, 3u8, 4u8]",
+        "    let n = provide { Gate.Live } { judge(mut a[0..4]) }",
+        "    if n == 1u64 { 0u8 } else { 1u8 }",
+        "}",
+        "",
+    ], "\n")
+}
+
+/// The first fault of a workspace check (what `blood check` runs) and of the link close of
+/// `t.main`, each asserted to be the BIR ownership rule `LenderKilled` raised on `t.judge` while
+/// lowering.
+priv fn cbp_assert_lender_killed(pkgs: Vec<(str, blood.PkgMeta)>, src: str, mode: CacheMode)
+    needs { std.sys.Fs, std.sys.Process, std.test.Asserts }
+    fails {
+        std.sys.IoError, blood.store_v2.DiskFault, QueryFault,
+        blood.drive.ImportFault, NotFound, std.Malformed,
+    }
+{
+    let units: Vec<(str, str, str)> = [("t/main.blood", "t", src.clone())]
+    let rule = blood.prove.own_rule_code(blood.prove.OwnRule.LenderKilled)
+    let roots: Vec<(Option<blood_core.Phase>, str)> = [(.None, "/cbp-cache-check"), (.Some(.Link), "/cbp-cache-build")]
+    for (phase, cache) in roots {
+        let fault = cbp_first(cbp_faults(pkgs, units, "t:t.main", phase, cache, mode)?) ?? fail NotFound {}
+        assert blood.drive_core.stage_name(fault.stage) == "lower"
+        assert fault.item.ends_with("t.judge")
+        assert fault.why is .Unsupported { gap } && gap.feature is .Ownership && gap.rule == rule
+    }
+}
+
+test "check/build parity: a function with needs is refused by both for a BIR ownership rule" {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            cbp_init()?
+            let pkgs: Vec<(str, blood.PkgMeta)> = [("t", cbp_pkg("t", true, .User, "t.main"))]
+            for mode in [CacheMode.Cold, CacheMode.Incremental] {
+                cbp_assert_lender_killed(pkgs, cbp_lender_src("needs { Gate }", "Gate.ping()"), mode)?
+            }
+        }
+    }
+}
+
+test "check/build parity: the same body without needs is refused by both for the same rule" {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            cbp_init()?
+            let pkgs: Vec<(str, blood.PkgMeta)> = [("t", cbp_pkg("t", true, .User, "t.main"))]
+            for mode in [CacheMode.Cold, CacheMode.Incremental] {
+                cbp_assert_lender_killed(pkgs, cbp_lender_src("", "1u64"), mode)?
+            }
+        }
+    }
+}
+
+test "check/build parity: clean functions with needs close green in both and still seal as templates" {
+    // Every call shape an open plan reads: an op on a need, a need passed on, a self-call passing
+    // its needs on, a provided layer whose own need is the function's, and the two shapes left to
+    // the instance: a self-call that rebinds a need (`rebind`) and a provided layer forwarding
+    // an op to one (`relay`). The build binds `Gate` to a layer with state.
+    let src = std.text.join([
+        "namespace t;",
+        "service Gate { fn ping() -> u64; }",
+        "service Log { fn put(x: u64); }",
+        "layer Gate.Count(base: u64): Gate { fn ping() -> u64 { base } }",
+        "layer Gate.Pass: Gate needs { Gate } { .. }",
+        "layer Log.Null: Log { fn put(x: u64) { let _ = x } }",
+        "layer Log.ViaGate: Log needs { Gate } { fn put(x: u64) { let _ = x + Gate.ping() } }",
+        "fn leaf(mut out: [u8]) -> u64 needs { Gate } { out[0] = 9u8; Gate.ping() }",
+        "fn rec(n: u64) -> u64 needs { Gate } { if n == 0u64 { Gate.ping() } else { rec(n - 1u64) } }",
+        "fn rebind(n: u64) -> u64 needs { Gate } {",
+        "    if n == 0u64 { Gate.ping() } else { provide { Gate.Count(n) } { rebind(n - 1u64) } }",
+        "}",
+        "fn relay() -> u64 needs { Gate } { provide { Gate.Pass } { Gate.ping() } }",
+        "fn judge(mut out: [u8]) -> u64 needs { Gate, Log } {",
+        "    Log.put(leaf(mut out))",
+        "    let inner = provide { Log.ViaGate } { Log.put(3u64); rec(2u64) }",
+        "    inner + rebind(1u64) + relay() + Gate.ping()",
+        "}",
+        "fn main() -> u8 {",
+        "    let a: [u8; 4] = [1u8, 2u8, 3u8, 4u8]",
+        "    let n = provide { Gate.Count(5u64), Log.Null } { judge(mut a[0..4]) }",
+        "    if n == 16u64 { 0u8 } else { 1u8 }",
+        "}",
+        "",
+    ], "\n")
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            cbp_init()?
+            let pkgs: Vec<(str, blood.PkgMeta)> = [("t", cbp_pkg("t", true, .User, "t.main"))]
+            let units: Vec<(str, str, str)> = [("t/main.blood", "t", src)]
+            for mode in [CacheMode.Cold, CacheMode.Incremental] {
+                assert cbp_faults(pkgs, units, "t:t.main", .None, "/cbp-cache-check", mode)?.len() == 0u64
+                assert cbp_faults(pkgs, units, "t:t.main", .Some(.Link), "/cbp-cache-build", mode)?.len() == 0u64
+            }
+            let (owner, ids) = cbp_prepare(pkgs, units)?
+            let chk = QuerySession.check(move owner, cbp_req(.Workspace([]), pkgs, "/cbp-cache-check", .Incremental))?
+            defer chk.close()
+            for name in ["t:t.leaf", "t:t.rec", "t:t.rebind", "t:t.relay", "t:t.judge"] {
+                let id = ids.get_cloned(name) ?? fail NotFound {}
+                let raw = chk.output(member_product(id, .Access), .CheckedUnit)? ?? fail NotFound {}
+                let .Solved(member) = decode_answer<AccessUnit>(raw.view_of())? else { fail std.Malformed { at: 0 } }
+                assert member.kind is .Template
             }
         }
     }

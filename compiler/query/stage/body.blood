@@ -341,6 +341,9 @@ priv fn splice_into<R: blood_core.Reads + FrontReads>(mut ctx: R, mut g: blood.c
 @derive(Copy)
 priv struct BodyShape {
     priv is_template: bool
+    /// A template with no generics: its types are closed and only the proofs its `needs` (or a
+    /// test's `Asserts`) bind are open, so `body_finish` judges its BIR once for every instance.
+    priv closed_types: bool
     priv keep_cfg: bool
     priv has_contract_bounds: bool
     priv root: blood.Site
@@ -933,6 +936,7 @@ priv fn body_attempt_mode<R: blood_core.Reads + FrontReads>(mut ctx: R, product:
         }
     }
     let is_template = body_is_template(env.sig_view(own_ix), cfg, env, self_row)
+    let closed_types = is_template && { let own_sig = env.sig_view(own_ix); own_sig.generics.len() == 0 }
     let check = blood.own.SccMemberInput { cfg, env, base_callees: callees, slot_to_member: [], self_row, target_os_mask }
     let ap = blood.drive_core.AccessPhaseStats {}
     if timed { ap.sigs_splice_ns = blood.drive_core.profile_since_ns(t_start, std.rt.monotonic_ns()) }
@@ -946,7 +950,7 @@ priv fn body_attempt_mode<R: blood_core.Reads + FrontReads>(mut ctx: R, product:
         || blood.own.cfg_has_elided_nonplain_layer_state(check.cfg, check.env)
     ))
     let root: blood.Site = if check_caps { body_root_site(check.cfg) } else { .Whole }
-    let shape = BodyShape { is_template, keep_cfg, has_contract_bounds, root }
+    let shape = BodyShape { is_template, closed_types, keep_cfg, has_contract_bounds, root }
     if grouped {
         // Record `std.rt.*` pure-boundary masking here while `ctx` can materialize missing inputs;
         // `solve_access` has no store and clears `host_reach` inside each SCC fixpoint round.
@@ -1040,11 +1044,21 @@ priv fn body_finish(
     mut timing: blood.link.PlanUnitTiming,
 ) -> Result<Vec<blood_core.Output>, ConductFault> from {} {
     let lin = as_lineage(id)
-    let BodyShape { is_template, keep_cfg, has_contract_bounds, root } = shape
+    let BodyShape { is_template, closed_types, keep_cfg, has_contract_bounds, root } = shape
     // An open body has no single plan to lower here: its arguments are not closed, so this
     // stage seals the checked graph and the signature of the facts it proved, and the stage
-    // that specializes the body proves and plans its unit per closed argument list.
+    // that specializes the body proves and plans its unit per closed argument list. A body
+    // open only in the proofs its `needs` bind is still judged here, as a closed body is, so
+    // `blood check` refuses what every instance would: it keeps no unit. An erased row has no
+    // layout to plan against (below), and leaves that judgment to the instance.
     if is_template {
+        if closed_types && plan_env.shells.len() == 0 {
+            let judged = match body_verify_open(root, checked, plan_env, timed) {
+                .Ok(pt) => pt
+                .Err(error) => return .Err(error)
+            }
+            if judged is .Some(pt) { timing = pt }
+        }
         let facts_sig = BodyFactsSig { sig: Option.Some { value: checked.facts.sig } }
         return .Ok(body_publish(
             lin, def_hash, .Template { cfg, slot_lineages, has_contract_bounds },
