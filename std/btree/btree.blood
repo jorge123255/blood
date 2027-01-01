@@ -858,8 +858,9 @@ pub fn std.BTreeMap.get_or_insert_with<K: std.Ord, V: ?Discard>(mut m: BTreeMap<
 
 /// Runs `f` on the value at `k` lent as `mut` in place when `k` is present, without cloning the
 /// key or value or reshaping the tree, as [[std.Map.modify]] does. Returns `true` when `k` was
-/// found and updated, or `false` when `k` is absent.
-pub fn std.BTreeMap.modify<K: std.Ord, V>(
+/// found and updated, or `false` when `k` is absent. `V` may be linear: the value never leaves
+/// the map.
+pub fn std.BTreeMap.modify<K: std.Ord, V: ?Discard>(
     mut m: BTreeMap<K, V>,
     k: K,
     f: |mut V| -> () fails E,

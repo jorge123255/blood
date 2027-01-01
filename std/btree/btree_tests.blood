@@ -1471,6 +1471,22 @@ test "BTreeMap.modify edits a present value in place and reports absence" {
     let _ = btree_test_assert_invariants(pm, "modify-owned")
 }
 
+test "BTreeMap.modify edits linear values in place and never drops one" {
+    let m: BTreeMap<u64, BTreeTicket> = BTreeMap.new()
+    for i in 0..50u64 {
+        let n: u64 = m.get_or_insert_with(i, || -> BTreeTicket { BTreeTicket { n: i } }).n
+        assert n == i
+    }
+    for i in 0..50u64 {
+        assert m.modify(i, |mut t: BTreeTicket| -> () { t.n += 100 })
+    }
+    assert !m.modify(50, |mut t: BTreeTicket| -> () { t.n = 0 })
+    assert m.len() == 50
+    let punched: Vec<u64> = btree_drain_tickets(move m)
+    assert punched.len() == 50
+    for i in 0..50u64 { assert punched.contains(i + 100) }
+}
+
 test "BTreeMap.modify forwards a closure failure and keeps the edits made before it" {
     let m: BTreeMap<u64, Vec<u64>> = BTreeMap.new()
     m.insert(3, [])
