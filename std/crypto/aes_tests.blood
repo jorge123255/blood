@@ -260,6 +260,34 @@ test "AES-CTR in random pieces, cut inside blocks too, equals one call on every 
     k256.wipe()
 }
 
+test "AES-CTR cut in two at every offset equals one call, across the 32-bit and 128-bit wraps, on every path" {
+    // 85 bytes from two blocks before each wrap: the cut visits every position of the blocks on
+    // both sides of the carry, block edges and the empty first and last piece included.
+    let len: u64 = 85
+    let plain = aes_test_noise(len, 23)
+    for key in [AES_TEST_KEY128, AES_TEST_KEY256] {
+        let k = AesKey.new(gcmt_hex(key))?
+        for start in ["00112233445566778899aabbfffffffe", "fffffffffffffffffffffffffffffffe"] {
+            let iv = aes_test_iv(start)
+            let whole = plain.clone()
+            let c = AesCtr.new(iv)
+            c.xor(k, mut whole[..])
+            for path in aes_test_paths(k) {
+                for cut in 0..len + 1 {
+                    let pieces = plain.clone()
+                    let pc = AesCtr.new(iv)
+                    aes_test_ctr_xor(path, k, mut pc, mut pieces[0..cut])
+                    aes_test_ctr_xor(path, k, mut pc, mut pieces[cut..len])
+                    assert std.bytes.eq(pieces, whole)
+                    assert std.bytes.eq(pc.counter, c.counter)
+                    assert pc.used == c.used
+                }
+            }
+        }
+        k.wipe()
+    }
+}
+
 test "hardware and bit-sliced AES-CTR give the same bytes and position, or hardware declines and changes nothing" {
     for key in [AES_TEST_KEY128, AES_TEST_KEY256] {
         let k = AesKey.new(gcmt_hex(key))?

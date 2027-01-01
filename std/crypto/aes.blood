@@ -21,8 +21,9 @@
 /// [[AesKey.decrypt_cbc]] chain through a caller-held IV, and [[AesCtr]] is a resumable
 /// counter-mode keystream. On targets with AES instructions (AES-NI, ARMv8 AES)
 /// `try_crypto_aes_ctr_xor` runs CTR and every block encryption; without them (and always in the
-/// BIR VM) the bit-sliced core does, sixteen blocks per pass. Block decryption (ECB and CBC
-/// decrypt) always runs on the bit-sliced core. Stack copies of keystream, plaintext and
+/// BIR VM) the bit-sliced core does: sixteen blocks per pass for CTR and ECB, one block per pass
+/// for CBC encryption, whose chaining makes each block wait for the one before. Block decryption
+/// (ECB and CBC decrypt) always runs on the bit-sliced core. Stack copies of keystream, plaintext and
 /// intermediate blocks are wiped with `std.mem.volatile_zero` before each function returns.
 ///
 /// Tests: `aes_tests.blood` (raw modes), `aes_gcm_tests.blood` (the core through AES-GCM).
@@ -539,8 +540,10 @@ priv const AES_CTR_SHORT_LEN: u64 = 256
 /// their sixteen-block bit planes for the bit-sliced path (about 4 KiB, zero heap allocations).
 ///
 /// Intentionally non-`Copy` so expanded round keys are never copied implicitly. Call
-/// [[AesKey.wipe]] when finished, or wrap in a linear wipe guard / [[Secret]] (via its [[Wipe]]
-/// impl). Every operation on a wiped key traps.
+/// [[AesKey.wipe]] when finished, or hold it in a linear wipe guard of your own built on its
+/// [[Wipe]] impl. ([[Secret]] can hold and wipe an `AesKey`, but cannot lend it to the cipher
+/// functions: `AesKey` is not a `SecretStruct`.) Every cipher function and [[AesKey.has_hw]] traps
+/// on a wiped key; [[AesKey.rounds]], [[AesKey.is_wiped]], [[AesKey.wipe]] and `Show` do not.
 pub struct AesKey {
     priv rk: [u8; 240]
     priv planes: [u8; 3840]
