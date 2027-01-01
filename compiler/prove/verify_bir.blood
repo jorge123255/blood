@@ -19,7 +19,8 @@ pub struct ProofInvalid { pub block: u32, pub inst: u32, pub kind: ProofSite, pu
 pub enum VerifyKind {
     Structural { rule: compiler.VerifyRule }
     Proof { site: ProofSite }
-    Ownership { rule: OwnRule }
+    /// `about` rides along for the message only (`own_gap_rule`); the verdict is `rule`.
+    Ownership { rule: OwnRule, about: OwnAbout = OwnAbout {} }
 }
 
 /// Verification failure location. `leaf` is the 0-based index into `leaves` when a direct-unit
@@ -201,9 +202,9 @@ priv fn verify_infer_own_or_restore(
     move saved: Vec<(u64, u64, compiler.BirInst)>,
 ) fails { BirFault } {
     try { verify_bir_own_cfg(m, f, cfg, mut om)? } catch {
-        OwnInvalid { block, inst, rule, origin } => {
+        OwnInvalid { block, inst, rule, origin, about } => {
             restore_infer_edits(mut f, move saved)
-            fail BirFault { block, inst, kind: .Ownership { rule }, origin }
+            fail BirFault { block, inst, kind: .Ownership { rule, about }, origin }
         }
     }
 }
@@ -283,8 +284,8 @@ pub fn verify_unit_defer_infer(
         cv
     } else { [] }
     try { verify_bir_own_cfg(m, f, cfg, mut om)? } catch {
-        OwnInvalid { block, inst, rule, origin } => {
-            fail BirFault { block, inst, kind: .Ownership { rule }, origin }
+        OwnInvalid { block, inst, rule, origin, about } => {
+            fail BirFault { block, inst, kind: .Ownership { rule, about }, origin }
         }
     }
     if cfg.flags.has_infer_sites { .Some(vb_take_infer_hints(mut cfg, move consts)) } else { .None }
@@ -327,7 +328,7 @@ priv fn check_unit_post_cfg(m: compiler.BirModule, f: compiler.BirFunction, mut 
         }
     }
     try { verify_bir_own_cfg(m, f, cfg, mut om)? } catch {
-        OwnInvalid { block, inst, rule, origin } => fail BirFault { block, inst, kind: VerifyKind.Ownership { rule }, origin }
+        OwnInvalid { block, inst, rule, origin, about } => fail BirFault { block, inst, kind: VerifyKind.Ownership { rule, about }, origin }
     }
 }
 

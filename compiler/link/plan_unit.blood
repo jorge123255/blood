@@ -432,10 +432,10 @@ priv fn plan_fail_bir_fault<T>(
                 feature: .Construct { what: .Malformed }, site: blood.prove.origin_site(origin),
             }
         }
-        blood.prove.BirFault { kind: .Ownership { rule }, origin, .. } => {
+        blood.prove.BirFault { kind: .Ownership { rule, about }, origin, .. } => {
             fail blood.Unsupported {
                 feature: .Ownership, site: blood.prove.origin_site(origin),
-                rule: blood.prove.own_rule_code(rule),
+                rule: blood.prove.own_gap_rule(rule, about),
             }
         }
     }

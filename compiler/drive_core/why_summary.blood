@@ -579,10 +579,17 @@ pub fn unsupported_detail(gap: blood.Unsupported, pres: Option<blood.Presentatio
         return blood.generics_rule_text(gap.rule)
     }
     if !(gap.feature is blood.Feature.Ownership) { return "" }
-    let bir = blood.bir_own_rule_text(gap.rule)
+    let named = blood.ownership_gap_local(gap.rule)
+    // A verifier refusal names a local only as the source spells it: with no spelling at hand,
+    // or only a name the compiler made up (`__fmt0`), its sentence reads better about "a value".
+    let written = match named {
+        Option.Some(k) => match local_named(k.to_u64(), pres) { .Some(name) if !name.starts_with("__") => "`$name`", _ => "" },
+        Option.None => "",
+    }
+    let bir = blood.bir_own_rule_text(gap.rule, written)
     if bir != "" { return bir }
     let Option.Some(g) = blood.partial_gap_reason(gap.rule) else { return "" }
-    let local = match blood.partial_gap_local(gap.rule) {
+    let local = match named {
         Option.Some(k) => local_word(k.to_u64(), pres),
         Option.None => "",
     }

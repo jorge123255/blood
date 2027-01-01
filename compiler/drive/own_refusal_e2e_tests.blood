@@ -1,0 +1,522 @@
+/// End-to-end proof of what the ownership verifier tells a programmer. Each function in
+/// `OWN_REFUSED_SRC` is the smallest program found that reaches one `blood.prove.OwnRule` from
+/// ordinary source; the test pins the rule, the value named and the words printed for it.
+/// `OWN_FIXED_SRC` applies, to those same programs, every fix the words name, and is accepted
+/// whole: a fix is named in `blood.bir_own_rule_text` only while a program here compiles with it.
+/// The programs are source text checked by this checkout's driver against the real `std`.
+///
+/// Rules with no program here (`Missing`, `Dimensions`, `HoleAtDrop`, `HoleAtReturn`,
+/// `LivenessMismatch`, `SlotMismatch`, `BorrowedWrite`, `BorrowWithoutLoan`) were not reached
+/// from source: the earlier ownership check answers first for every shape tried. `BorrowedWrite`
+/// used to be reached, so its two fixes are still held here, against the shape that reached it.
+namespace blood.drive;
+
+/// Types and helpers both programs share; nothing here is refused.
+priv const OWN_SHARED_SRC: str = """
+namespace app
+
+pub struct Child { pub name: str, pub sd: u64 }
+pub struct Slot { pub child: Child }
+pub struct Shape { pub slots: Vec<Slot> }
+
+pub linear struct Thing { name: str }
+pub linear struct Shelf { items: Vec<Thing> }
+pub linear struct Room { shelves: Vec<Shelf> }
+pub fn Room.all(r: Room) -> [Shelf] { r.shelves.view_linear() }
+pub fn Shelf.all(s: Shelf) -> [Thing] { s.items.view_linear() }
+priv fn size(i: Thing) -> u64 { i.name.len() }
+
+priv fn after(text: str, prefix: str) -> view str from { text } { text[prefix.len()..] }
+pub struct Bad {}
+priv fn same(s: view str) -> view str { s }
+priv const TITLE: str = "directions"
+pub struct Reader { pub src: [u8], pub pos: u64 }
+pub fn Reader.reset(mut r: Reader, why: str) -> u64 {
+    r.pos = 0
+    why.len()
+}
+pub fn Reader.step(mut r: Reader) { r.pos += 1 }
+priv fn tag(n: u64) -> str { "n$$n" }
+
+pub linear struct Handle { raw: i32 }
+pub linear struct Table { handles: Vec<Handle>, scratch: Vec<u8> }
+priv fn fill(h: Handle, mut into: Vec<u8>) -> i32 { into.push(1); h.raw }
+pub linear struct Duo { a: Handle, b: Handle }
+priv fn peek(h: Handle) -> i32 { h.raw }
+@derive(Copy, Eq)
+pub struct Token { raw: u64 }
+pub linear struct One { token: Token }
+pub fn One.end(move one: One) { let One { token: _ } = move one }
+
+pub struct Hooked { pub extra: Option<u32>, pub hook: fn(u32) -> u32 }
+priv fn each(push: u32 -> ()) { push(1) }
+priv fn each2(xs: [u64], f: (u64) -> ()) { for x in xs { f(x) } }
+
+pub struct Cursor { pub text: view str, pub marks: Vec<u64> }
+priv fn mark(mut c: Cursor) { c.marks.push(1) }
+pub struct Bytes { pub src: [u8], pub marks: Vec<u64> }
+pub struct Pair { pub key: str, pub val: str }
+pub struct Seen { pub key: view str, pub val: view str }
+pub struct Row { pub other: Option<i64>, pub name: str }
+pub struct Item { pub words: str }
+pub struct Gone { pub name: str }
+pub struct Inner { pub text: view str, pub marks: Vec<u64> }
+pub struct Outer { pub inner: Inner, pub n: u64 }
+priv fn bump(mut i: Inner) { i.marks.push(1) }
+pub struct Kept { pub name: str }
+priv fn found(value: Item) -> view Item fails { Gone } {
+    if value.words.is_empty() { fail Gone { name: "empty" } }
+    value
+}
+"""
+
+/// One refused function per way a rule was reached.
+priv const OWN_REFUSED_SRC: str = """
+namespace app
+
+pub fn bd_default() -> bool {
+    let names: Vec<Option<str>> = [.Some("a")]
+    let name = names[0] ?? ""
+    name == "a"
+}
+pub fn bd_computed_index(x: Vec<Shape>, k: u64) -> u64 { x[0].slots[k + 1].child.sd }
+pub fn bd_two_slices(r: Room) -> u64 {
+    let item = r.all()[0].all()[0]
+    size(item)
+}
+
+pub fn br_other_local(text: str) -> view str {
+    let prefix = "ab"
+    after(text, prefix)
+}
+pub fn br_fails_local(text: str) -> str fails { Bad } {
+    let head = text[..1]
+    head
+}
+pub fn br_if_literals(on: bool) -> view str { same(if on { "on" } else { "off" }) }
+pub fn br_const() -> view str { TITLE }
+pub fn br_temp_arg(mut r: Reader) -> u64 { r.reset("bad $${tag(1)}") }
+
+pub fn fo_refill(mut s: [Handle], i: u64, move next: Handle) -> i32 {
+    let cur = s[i]
+    cur.raw = 1
+    let Handle { raw } = cur
+    s[i] = move next
+    raw
+}
+
+pub fn uu_fn_field(p: Hooked, on: bool) -> u32 {
+    if on {
+        let seen: Vec<u32> = []
+        each() { u => seen.push(u) }
+    }
+    if p.extra.is_some() { 2 } else { 1 }
+}
+
+pub fn uu_fn_field_loop(p: Hooked, n: u64) -> u32 {
+    for _ in 0..n {
+        let seen: Vec<u32> = []
+        each() { u => seen.push(u) }
+    }
+    if p.extra.is_some() { 2 } else { 1 }
+}
+
+pub fn la_lend_beside_mut(mut t: Table) -> i32 { fill(t.handles[0], mut t.scratch) }
+pub fn la_if_field(d: Duo, first: bool) -> i32 { peek(if first { d.a } else { d.b }) }
+pub fn la_eq_field(token: Token) -> bool {
+    let ones = Vec.new_linear<One>()
+    ones.push_linear(One { token: Token { raw: 2 } })
+    let same = ones[0].token == token
+    Vec.drain_with(move ones) { move one => one.end() }
+    same
+}
+
+pub fn lk_sibling(mut c: Cursor) -> u64 {
+    let text: view str = c.text
+    c.marks.push(1)
+    text.len()
+}
+pub fn lk_sibling_slice(mut c: Bytes) -> u64 {
+    let src = c.src
+    c.marks.push(1)
+    src.len()
+}
+
+pub fn lk_mut_call(mut c: Cursor) -> u64 {
+    let text: view str = c.text
+    mark(mut c)
+    text.len()
+}
+pub fn lk_mut_method(mut r: Reader) -> u64 {
+    let src = r.src
+    r.step()
+    src.len()
+}
+pub fn lk_field_mut_call(mut o: Outer) -> u64 {
+    let text: view str = o.inner.text
+    bump(mut o.inner)
+    text.len()
+}
+pub fn lk_field_assign(mut o: Outer, move next: Inner) -> u64 {
+    let text: view str = o.inner.text
+    o.inner = move next
+    text.len()
+}
+
+pub fn lk_shrink(mut out: [u8]) -> u64 {
+    out = out[1..3]
+    out.len()
+}
+pub fn lk_loop_field(items: Vec<Pair>) -> u64 {
+    let out: Vec<Seen> = []
+    for i in 0..items.len() { out.push(Seen { key: items[i].key, val: items[i].val }) }
+    out.len()
+}
+pub fn lk_keep_payload(names: Vec<Option<str>>) -> u64 {
+    let last: view str = ""
+    for name in names {
+        if name is .Some(text) { last = text }
+    }
+    last.len()
+}
+
+pub fn lk_tuple_loop(xs: Vec<u64>, ys: Vec<u64>) -> u64 {
+    let rows = [("x", xs.view_of()), ("y", ys.view_of())]
+    for (_, row) in rows {
+        if row.len() > 1 { return row.len() }
+    }
+    0
+}
+pub fn lk_is_last() -> bool {
+    let all: Vec<Row> = [Row { other: .None, name: "a" }]
+    let w: view Row = all[0]
+    w.other is .None
+}
+pub fn lk_err_after_assign() -> bool {
+    let value = Item { words: "one" }
+    value.words = ""
+    (try found(value)) is .Err(reason) && reason.name == "empty"
+}
+
+pub fn lk_closure_then_callback(sink: (u64) -> ()) {
+    let last = 0u64
+    each2([1, 2], { x => last = x })
+    each2([1, 2], { x => sink(last) })
+}
+pub fn lk_earlier_closure(sink: (u64) -> ()) -> u64 {
+    let last = "a"
+    each2([1, 2], { x => last = "b" })
+    let text: view str = last
+    each2([1, 2], { x => sink(x) })
+    text.len()
+}
+"""
+
+/// The programs of `OWN_REFUSED_SRC` with the fixes their messages name applied, one fix each.
+priv const OWN_FIXED_SRC: str = """
+namespace app
+
+// BorrowedDef: an inner step in its own `let`, or `.clone()`.
+pub fn bd_default_let() -> bool {
+    let names: Vec<Option<str>> = [.Some("a")]
+    let first = names[0]
+    let name = first ?? ""
+    name == "a"
+}
+pub fn bd_default_clone() -> bool {
+    let names: Vec<Option<str>> = [.Some("a")]
+    let name = names[0].clone() ?? ""
+    name == "a"
+}
+pub fn bd_computed_index_let(x: Vec<Shape>, k: u64) -> u64 {
+    let at = k + 1
+    x[0].slots[at].child.sd
+}
+pub fn bd_two_slices_let(r: Room) -> u64 {
+    let items = r.all()[0].all()
+    size(items[0])
+}
+
+// BorrowedReturn: declared as a view, a temporary in its own `let`, or an owned copy.
+pub fn br_other_local_view(text: str) -> view str {
+    let prefix: view str = "ab"
+    after(text, prefix)
+}
+pub fn br_other_local_owned(text: str) -> str {
+    let prefix = "ab"
+    after(text, prefix).to_owned()
+}
+pub fn br_fails_local_view(text: str) -> str fails { Bad } {
+    let head: view str = text[..1]
+    head
+}
+pub fn br_fails_local_clone(text: str) -> str fails { Bad } {
+    let head = text[..1].clone()
+    head
+}
+pub fn br_if_literals_let(on: bool) -> view str {
+    let s: view str = if on { "on" } else { "off" }
+    same(s)
+}
+pub fn br_const_owned() -> str { TITLE.clone() }
+pub fn br_temp_arg_let(mut r: Reader) -> u64 {
+    let why = "bad $${tag(1)}"
+    r.reset(why)
+}
+
+// FillOccupied: swap in one step.
+pub fn fo_refill_replace(mut s: [Handle], i: u64, move next: Handle) -> i32 {
+    let old = std.mem.replace(mut s[i], move next)
+    let Handle { raw } = move old
+    raw
+}
+
+// UseUninit: the read before the block, or the closure in its own function.
+pub fn uu_fn_field_before(p: Hooked, on: bool) -> u32 {
+    let has = p.extra.is_some()
+    if on {
+        let seen: Vec<u32> = []
+        each() { u => seen.push(u) }
+    }
+    if has { 2 } else { 1 }
+}
+priv fn collect() { let seen: Vec<u32> = []; each() { u => seen.push(u) } }
+pub fn uu_fn_field_own_fn(p: Hooked, on: bool) -> u32 {
+    if on { collect() }
+    if p.extra.is_some() { 2 } else { 1 }
+}
+pub fn uu_fn_field_loop_before(p: Hooked, n: u64) -> u32 {
+    let has = p.extra.is_some()
+    for _ in 0..n {
+        let seen: Vec<u32> = []
+        each() { u => seen.push(u) }
+    }
+    if has { 2 } else { 1 }
+}
+pub fn uu_fn_field_loop_own_fn(p: Hooked, n: u64) -> u32 {
+    for _ in 0..n { collect() }
+    if p.extra.is_some() { 2 } else { 1 }
+}
+
+// BorrowedWrite: a copy of the part, or the value owned first.
+pub fn bw_keep_clone(rows: Vec<Row>) -> u64 {
+    let out: Vec<Kept> = []
+    for r in rows { out.push(Kept { name: r.name.clone() }) }
+    out.len()
+}
+pub fn bw_keep_move(move rows: Vec<Row>) -> u64 {
+    let out: Vec<Kept> = []
+    for r in move rows { out.push(Kept { name: r.name }) }
+    out.len()
+}
+
+// LinearAtExit: the part in its own `let`, or the call in each branch.
+pub fn la_lend_beside_mut_let(mut t: Table) -> i32 {
+    let h = t.handles[0]
+    fill(h, mut t.scratch)
+}
+pub fn la_if_field_each(d: Duo, first: bool) -> i32 { if first { peek(d.a) } else { peek(d.b) } }
+pub fn la_eq_field_let(token: Token) -> bool {
+    let ones = Vec.new_linear<One>()
+    ones.push_linear(One { token: Token { raw: 2 } })
+    let mine = ones[0].token
+    let same = mine == token
+    Vec.drain_with(move ones) { move one => one.end() }
+    same
+}
+
+// LenderKilled, changed in place: the view finished first, or an owned copy.
+pub fn lk_sibling_first(mut c: Cursor) -> u64 {
+    let text: view str = c.text
+    let n = text.len()
+    c.marks.push(1)
+    n
+}
+pub fn lk_sibling_owned(mut c: Cursor) -> u64 {
+    let text: str = c.text.to_owned()
+    c.marks.push(1)
+    text.len()
+}
+pub fn lk_sibling_slice_vec(mut c: Bytes) -> u64 {
+    let src = c.src.to_vec()
+    c.marks.push(1)
+    src.len()
+}
+
+pub fn lk_field_mut_call_first(mut o: Outer) -> u64 {
+    let text: view str = o.inner.text
+    let n = text.len()
+    bump(mut o.inner)
+    n
+}
+pub fn lk_field_assign_owned(mut o: Outer, move next: Inner) -> u64 {
+    let text = o.inner.text.to_owned()
+    o.inner = move next
+    text.len()
+}
+
+// LenderKilled, passed as `mut`: the view finished first, or an owned copy.
+pub fn lk_mut_call_first(mut c: Cursor) -> u64 {
+    let text: view str = c.text
+    let n = text.len()
+    mark(mut c)
+    n
+}
+pub fn lk_mut_call_owned(mut c: Cursor) -> u64 {
+    let text: str = c.text.to_owned()
+    mark(mut c)
+    text.len()
+}
+pub fn lk_mut_method_first(mut r: Reader) -> u64 {
+    let src = r.src
+    let n = src.len()
+    r.step()
+    n
+}
+pub fn lk_mut_method_vec(mut r: Reader) -> u64 {
+    let src = r.src.to_vec()
+    r.step()
+    src.len()
+}
+
+// LenderKilled, given a new value: an owned copy, the elements looped over, or a new name.
+pub fn lk_shrink_name(mut out: [u8]) -> u64 {
+    let rest = out[1..3]
+    rest.len()
+}
+pub fn lk_shrink_vec(mut out: [u8]) -> u64 {
+    let rest: Vec<u8> = out[1..3].to_vec()
+    rest.len()
+}
+pub fn lk_loop_field_for(items: Vec<Pair>) -> u64 {
+    let out: Vec<Seen> = []
+    for item in items { out.push(Seen { key: item.key, val: item.val }) }
+    out.len()
+}
+pub fn lk_keep_payload_clone(names: Vec<Option<str>>) -> u64 {
+    let last: str = ""
+    for name in names {
+        if name is .Some(text) { last = text.clone() }
+    }
+    last.len()
+}
+
+// LenderKilled, freed: an owned copy, or what is needed taken before the `if`.
+pub fn lk_tuple_loop_let(xs: Vec<u64>, ys: Vec<u64>) -> u64 {
+    let rows = [("x", xs.view_of()), ("y", ys.view_of())]
+    for (_, row) in rows {
+        let n = row.len()
+        if n > 1 { return n }
+    }
+    0
+}
+pub fn lk_is_last_clone() -> bool {
+    let all: Vec<Row> = [Row { other: .None, name: "a" }]
+    let w: Row = all[0].clone()
+    w.other is .None
+}
+pub fn lk_err_after_assign_clone() -> bool {
+    let value = Item { words: "one" }
+    value.words = ""
+    (try found(value.clone())) is .Err(reason) && reason.name == "empty"
+}
+
+// LenderKilled, changed by a closure: a copy in its own `let`, read from there on.
+pub fn lk_closure_then_callback_copy(sink: (u64) -> ()) {
+    let last = 0u64
+    each2([1, 2], { x => last = x })
+    let seen = last.clone()
+    each2([1, 2], { x => sink(seen) })
+}
+pub fn lk_earlier_closure_copy(sink: (u64) -> ()) -> u64 {
+    let last = "a"
+    each2([1, 2], { x => last = "b" })
+    let seen = last.clone()
+    each2([1, 2], { x => sink(x) })
+    seen.len()
+}
+"""
+
+/// What `blood check` must print for one refused function: the rule's wire code and the local
+/// its sentence names ("" for a value the source gives no name).
+priv struct OwnRefusal { func: str, code: u32, local: str = "" }
+
+priv fn own_refusals() -> Vec<OwnRefusal> {
+    let base = blood.BIR_OWN_RULE_BASE
+    [
+        OwnRefusal { func: "bd_default", code: base + 3 },
+        OwnRefusal { func: "bd_computed_index", code: base + 3 },
+        OwnRefusal { func: "bd_two_slices", code: base + 3 },
+        OwnRefusal { func: "br_other_local", code: base + 4, local: "prefix" },
+        OwnRefusal { func: "br_fails_local", code: base + 4, local: "head" },
+        OwnRefusal { func: "br_if_literals", code: base + 4 },
+        OwnRefusal { func: "br_const", code: base + 4 },
+        // The lender is the interpolated string, which the source gives no name.
+        OwnRefusal { func: "br_temp_arg", code: base + 4 },
+        OwnRefusal { func: "fo_refill", code: base + 7, local: "s" },
+        OwnRefusal { func: "uu_fn_field", code: base + 10, local: "seen" },
+        OwnRefusal { func: "uu_fn_field_loop", code: base + 10, local: "seen" },
+        OwnRefusal { func: "la_lend_beside_mut", code: base + 14 },
+        OwnRefusal { func: "la_if_field", code: base + 14 },
+        OwnRefusal { func: "la_eq_field", code: base + 14 },
+        OwnRefusal { func: "lk_sibling", code: base + 12, local: "c" },
+        OwnRefusal { func: "lk_sibling_slice", code: base + 12, local: "c" },
+        OwnRefusal { func: "lk_mut_call", code: blood.BIR_OWN_KILL_MUT_ARGUMENT, local: "c" },
+        OwnRefusal { func: "lk_mut_method", code: blood.BIR_OWN_KILL_MUT_ARGUMENT, local: "r" },
+        // Only a field of `o` is passed or stored, so no case is claimed for `o` itself.
+        OwnRefusal { func: "lk_field_mut_call", code: base + 12, local: "o" },
+        OwnRefusal { func: "lk_field_assign", code: base + 12, local: "o" },
+        OwnRefusal { func: "lk_shrink", code: blood.BIR_OWN_KILL_ASSIGNED, local: "out" },
+        OwnRefusal { func: "lk_loop_field", code: blood.BIR_OWN_KILL_ASSIGNED },
+        OwnRefusal { func: "lk_keep_payload", code: blood.BIR_OWN_KILL_ASSIGNED },
+        OwnRefusal { func: "lk_tuple_loop", code: blood.BIR_OWN_KILL_FREED },
+        OwnRefusal { func: "lk_is_last", code: blood.BIR_OWN_KILL_FREED, local: "all" },
+        OwnRefusal { func: "lk_err_after_assign", code: blood.BIR_OWN_KILL_FREED, local: "value" },
+        OwnRefusal { func: "lk_closure_then_callback", code: blood.BIR_OWN_KILL_CAPTURED, local: "last" },
+        // This call's own closure never touches `last`; the one made two lines up does.
+        OwnRefusal { func: "lk_earlier_closure", code: blood.BIR_OWN_KILL_CAPTURED, local: "last" },
+    ]
+}
+
+/// The refusal line `blood check` printed for `app.<func>`, or "" for none.
+priv fn own_refusal_line(text: str, func: str) -> str {
+    for line in std.text.lines(text) {
+        if line.contains(" (app:app.$func) at ") { return line.clone() }
+    }
+    ""
+}
+
+@timeout(secs: 240)
+test "drive e2e: every ownership verifier refusal reached from source names its rule, its value and fixes that compile" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        if !(std.os.target() is .Linux | .MacOs) { std.test.skip("requires Linux or macOS host"); return }
+        blood.dev_x64.enable_test_host_override()
+        let dir = build_scratch()?
+        defer { std.os.remove_all(dir) ?? () }
+        let (lib, id, mounted) = drive_stage_std(dir)?
+        tgt_write("$dir/workspace.blood", if mounted { "Workspace { members: [\"app\"] }" } else { "Workspace { members: [\"std\", \"app\"] }" })?
+        tgt_app("$dir/app", [("shared.blood", OWN_SHARED_SRC), ("bad.blood", OWN_REFUSED_SRC), ("ok.blood", OWN_FIXED_SRC)])?
+        let db = "$dir/db"
+
+        let bad_inv = CliInvocation { errors: .All, ..tgt_inv(db, .Check { names: ["app/bad.blood"] }) }
+        let rep = tgt_run_with_std(bad_inv, dir, mut lib, id)?
+        assert rep.code == 1
+        let want = own_refusals()
+        for r in want {
+            let local = if r.local == "" { "" } else { "`${r.local}`" }
+            let line = own_refusal_line(rep.text, r.func)
+            let said = "[lower] unsupported ownership: ${blood.bir_own_rule_text(r.code, local)} (app:app.${r.func}) at app/bad.blood:"
+            if !line.starts_with(said) { std.os.eprint("${r.func}: got `$line`\n")? }
+            assert line.starts_with(said)
+        }
+        // Nothing else is refused, and nothing is refused by the earlier check instead.
+        assert rep.text.contains("error: ${want.len()} definition(s) refused")
+        assert !rep.text.contains("[access]") && !rep.text.contains("[check]")
+        // No refusal falls back to a made-up or numbered name.
+        assert !rep.text.contains("`__") && !rep.text.contains("`v0`") && !rep.text.contains("`v1`")
+
+        let ok_rep = tgt_run_with_std(tgt_inv(db, .Check { names: ["app/ok.blood", "app/shared.blood"] }), dir, mut lib, id)?
+        if ok_rep.code != 0u8 { std.os.eprint(ok_rep.text)? }
+        assert ok_rep.code == 0
+    }
+}

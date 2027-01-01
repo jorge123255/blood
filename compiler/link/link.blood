@@ -561,9 +561,9 @@ priv fn verify_and_stub_link_units(mut m: compiler.BirModule, mut frames: Vec<Ve
                     let at = match origin { .Some(value) => "expr $value (block $block inst $inst)", .None => "block $block inst $inst" }
                     fail compiler.BodyGap { reason: "unverified BIR proof (${proof_site_word(site)}) at $at of function row ${fdef} (${link_row_name(m, fdef)})" }
                 }
-                blood.prove.BirFault { block, inst, kind: blood.prove.VerifyKind.Ownership { rule }, origin } => {
+                blood.prove.BirFault { block, inst, kind: blood.prove.VerifyKind.Ownership { rule, about }, origin } => {
                     let at = match origin { .Some(value) => "expr $value (block $block inst $inst)", .None => "block $block inst $inst" }
-                    fail compiler.BodyGap { reason: "unverified BIR proof (${own_rule_word(rule)}) at $at of function row ${fdef} (${link_row_name(m, fdef)})" }
+                    fail compiler.BodyGap { reason: "unverified BIR proof (${own_rule_word(rule, about)}) at $at of function row ${fdef} (${link_row_name(m, fdef)})" }
                 }
             }
             if bad is .Some(value) { gaps.push(UnitGap { func: fi.to_u32(), what: value }) }
@@ -1015,23 +1015,10 @@ pub fn proof_site_word(kind: blood.prove.ProofSite) -> str {
     }
 }
 
-priv fn own_rule_word(rule: blood.prove.OwnRule) -> str {
-    match rule {
-        blood.prove.OwnRule.Missing => "ownership: no counted trailer"
-        blood.prove.OwnRule.Dimensions => "ownership: dimensions"
-        blood.prove.OwnRule.BorrowedDef => "ownership: borrowed definition"
-        blood.prove.OwnRule.BorrowedReturn => "ownership: borrowed return"
-        blood.prove.OwnRule.HoleAtDrop => "ownership: hole at drop"
-        blood.prove.OwnRule.HoleAtReturn => "ownership: hole at return"
-        blood.prove.OwnRule.FillOccupied => "ownership: fill of an occupied place"
-        blood.prove.OwnRule.LivenessMismatch => "ownership: liveness"
-        blood.prove.OwnRule.SlotMismatch => "ownership: slot"
-        blood.prove.OwnRule.UseUninit => "ownership: use of uninitialized place"
-        blood.prove.OwnRule.BorrowedWrite => "ownership: write to borrowed slot"
-        blood.prove.OwnRule.LenderKilled => "ownership: lender mutated while borrowed"
-        blood.prove.OwnRule.BorrowWithoutLoan => "ownership: borrow without a loan"
-        blood.prove.OwnRule.LinearAtExit => "ownership: linear value still held at return"
-    }
+/// What an ownership proof failure says, in the words `blood check` prints for the same rule
+/// (`blood.bir_own_rule_what`): link time has no source names to put in them.
+priv fn own_rule_word(rule: blood.prove.OwnRule, about: blood.prove.OwnAbout) -> str {
+    "ownership: ${blood.bir_own_rule_what(blood.prove.own_gap_rule(rule, about))}"
 }
 
 /// Bytes of each thread's arena block; a region past it chains overflow segments (`std.rt.arena_alloc`).

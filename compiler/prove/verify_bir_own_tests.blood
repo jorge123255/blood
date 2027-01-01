@@ -575,6 +575,24 @@ test "verify_bir_own rejects BorrowedWrite on ParamBorrow and LendingTemp slots"
     assert vo_err(m, vo_fn([s_lend], [1, 0], [s_lit, vo_inst(compiler.BirOp.StorePlace { place: p0, src: 0 }, Option.None), u1], 1, [bor, no], [bor], [compiler.SlotState.Uninit], [io.clone(), compiler.InstOwnership { dead_uses: [0], single_use_dead: [0], unused_def: Option.None, changes: [compiler.SlotChange { slot: 0, state: compiler.SlotState.Init }] }, io])) is Option.None
 }
 
+test "verify_bir_own names the written local behind a refused slot, and none for a slot the source does not name" {
+    let m = compiler.empty_module()
+    m.types = [compiler.BirTypeNode.Unit, compiler.BirTypeNode.Str]
+    let no = compiler.RcFlags { borrowed: false, needs_zero: false }
+    let io = compiler.InstOwnership { dead_uses: [], single_use_dead: [], unused_def: Option.None, changes: [] }
+    let locals: Vec<Option<u32>> = [.Some(4u32), .None]
+    for pres_local in locals {
+        // Dropping a parameter that is only borrowed: `BorrowedWrite`, about that parameter.
+        let p_bor = compiler.BirSlot { id: 0, name: "s", ty: 1, kind: compiler.BirSlotKind.ParamBorrow, pres_local, ownership: compiler.BirSlotOwn.Ordinary }
+        let f = vo_fn([p_bor], [0], [vo_inst(compiler.BirOp.DropSlot { slot: 0 }, Option.None), vo_inst(compiler.BirOp.Const { dst: 0, value: compiler.BirLiteral.Unit }, Option.None)], 0, [no], [no], [compiler.SlotState.Init], [io.clone(), io.clone()])
+        let got: Option<OwnInvalid> = try { verify_bir_own(m, f)?; .None } catch { OwnInvalid { block, inst, rule, origin, about } => .Some(OwnInvalid { block, inst, rule, origin, about }) }
+        let .Some(bad) = got else { assert false; return }
+        assert bad.rule is OwnRule.BorrowedWrite && bad.about.local == pres_local && bad.about.kill is .None
+        let rule = own_gap_rule(bad.rule, bad.about)
+        assert (rule & 0xffu32) == own_rule_code(OwnRule.BorrowedWrite) && blood.ownership_gap_local(rule) == pres_local
+    }
+}
+
 test "verify_bir_own rejects LenderKilled across Read, derived CopyReg/StrSlice/BufSlice, prefix kill, and CFG edges" {
     let m = compiler.empty_module()
     m.refs = [compiler.BirRef.Callee { sym: compiler.symbol_hash(compiler.public_symbol("fixture.1")) }, compiler.BirRef.Layout { id: compiler.layout_hash_str("fixture.2") }]
