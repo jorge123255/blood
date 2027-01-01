@@ -69,6 +69,7 @@ pub struct OwnMemo {
     view_seen: Vec<u64> = []
     view_kids: Vec<u32> = []
     value_nominals: Vec<bool> = []
+    unresolved_types: Vec<bool> = []
     bad_simd: Option<u64> = Option<u64>.None
     leaf_types: OwnLeafTypes = OwnLeafTypes {}
     can_lend: OwnCanLendMemo = OwnCanLendMemo {}
@@ -388,17 +389,21 @@ priv fn own_places(f: compiler.BirFunction, caps: VbCapMap) -> OwnPlaces {
 // --- Interned `LoanArena` bitsets + sparse per-block entry sets ---
 
 /// Lifecycle role of a parameter's entry referent loan (caller-owned target, not the param cell).
-/// `InoutCapture` marks an `Entry` loan copied directly from `sloans[place]` for a `MakeStackFn`
-/// `ByPlace(place, Inout)` capture and is stripped back to `Forwarded` by `arena_as_call`.
+/// `OwnedEntry` is the `Entry` loan as seeded in a leaf that holds no borrow of a split owned or
+/// `mut` parameter (`own_entry_leaf_role`). `InoutCapture` marks an `Entry` or `OwnedEntry` loan
+/// copied directly from `sloans[place]` for a `MakeStackFn` `ByPlace(place, Inout)` capture and is
+/// stripped back to `Forwarded` by `arena_as_call`, as `OwnedEntry` is.
 @derive(Copy, std.Eq)
 priv enum ReferentRole {
     Entry,
+    OwnedEntry,
     Forwarded,
     InoutCapture,
 }
 
-/// Closed 17-state classification of an interned `LoanSpec`:
-/// - `Referent` (3): parameter entry referent loan (`Entry`, `Forwarded`, `InoutCapture`).
+/// Closed 18-state classification of an interned `LoanSpec`:
+/// - `Referent` (4): parameter entry referent loan (`Entry`, `OwnedEntry`, `Forwarded`,
+///   `InoutCapture`).
 /// - `Capture` (4): `MakeStackFn` `ByPlace` capture (always stack-backed storage, read lazily).
 /// - `StackPlace` (2): `LendPlace` shared borrow of a frame slot's address.
 /// - `Place` (8): ordinary read, `Lend`, slice, or forwarded call-argument borrow.
@@ -661,11 +666,11 @@ priv fn arena_as_call(mut a: LoanArena, sid: u32) -> u32 {
     cid
 }
 
-/// Promotes a matching `Referent { role: .Entry }` loan on `place` to `InoutCapture`;
-/// every other loan delegates to `arena_as_call`.
+/// Promotes a matching `Referent { role: .Entry | .OwnedEntry }` loan on `place` to
+/// `InoutCapture`; every other loan delegates to `arena_as_call`.
 priv fn arena_as_inout_cap(mut a: LoanArena, sid: u32, place: compiler.BirPlace) -> u32 {
     let s = a.specs[sid.to_u64()]
-    if s.kind is .Referent { role: .Entry } && own_place_eq(s.lender, place) {
+    if s.kind is .Referent { role: .Entry | .OwnedEntry } && own_place_eq(s.lender, place) {
         return arena_intern(mut a, s.lender.clone(), .Referent { role: .InoutCapture })
     }
     arena_as_call(mut a, sid)
@@ -783,6 +788,58 @@ priv fn own_plain_write(m: compiler.BirModule, f: compiler.BirFunction, mut om: 
         }
     }
     own_ty_view_only(m, mut om, ty)
+}
+/// Whether leaf `lf` of slot `s` is one of several and its type holds no borrow, so every cell a
+/// place inside it names is owned through that leaf alone. A type this module cannot see all of
+/// (`own_unresolved_types`) may hold one.
+priv fn own_leaf_owns_all(m: compiler.BirModule, f: compiler.BirFunction, mut om: OwnMemo, lay: OwnLeafLayout, bt: Vec<bool>, s: u32, lf: u64) -> bool {
+    let (slo, shi) = own_slot_range(lay, s)
+    if shi - slo <= 1u64 || lf < slo || lf >= shi { return false }
+    let ty = own_slot_leaf_ty(lay, f, s, lf)
+    let tu = ty.to_u64()
+    if tu >= m.types.len() || own_ty_borrows(bt, ty) { return false }
+    if om.unresolved_types.len() != m.types.len() { om.unresolved_types = own_unresolved_types(m, om.abi) }
+    !om.unresolved_types[tu]
+}
+/// The role of the entry loan seeded in leaf `lf` of parameter slot `s` (`own_param_lends`). An
+/// owned or `mut` parameter carries that loan for what its views point at. A borrow made inside a
+/// leaf that holds no view points into storage that leaf owns and takes a `Place` loan on the
+/// place it names, as it would in a parameter with no view at all, which has no entry loan. Such
+/// a leaf gets `OwnedEntry`. A write inside a leaf of that kind reaches only storage its own leaf
+/// owns, so the `Place` loan alone says whether it touches the borrowed cells, and the write
+/// spares `OwnedEntry` (`own_write_spares`). Every other write ends it as it ends `Entry`, and so
+/// does any write once a call has forwarded the loan. A read parameter keeps `Entry` in every
+/// leaf, where the loan stands for the caller's whole value.
+priv fn own_entry_leaf_role(m: compiler.BirModule, f: compiler.BirFunction, mut om: OwnMemo, lay: OwnLeafLayout, bt: Vec<bool>, s: u32, lf: u64) -> ReferentRole {
+    let owned = !(f.slots[s.to_u64()].kind is compiler.BirSlotKind.ParamBorrow)
+    if owned && own_leaf_owns_all(m, f, mut om, lay, bt, s, lf) { .OwnedEntry } else { .Entry }
+}
+/// Which parameter entry loans a write cannot end, from the cells it names.
+@derive(Copy)
+priv enum OwnWriteSpares {
+    /// It may end any of them.
+    Nothing,
+    /// It stays inside one leaf that holds no borrow (`own_leaf_owns_all`), so it spares the
+    /// loans seeded in such leaves.
+    OwnedEntry,
+    /// It overwrites only scalars and shared views (`own_plain_write`), so it spares them all.
+    All,
+}
+/// Whether a write that spares `w` leaves a loan of `kind` standing whatever place it names.
+priv fn OwnWriteSpares.spares(w: OwnWriteSpares, kind: LoanKind) -> bool {
+    match w {
+        .Nothing => false
+        .OwnedEntry => kind is .Referent { role: .OwnedEntry }
+        .All => kind is .Referent { .. }
+    }
+}
+/// What a write to `at` spares: everything when it is plain, the loans of the leaves that hold
+/// no borrow when it stays inside one of them, and nothing otherwise.
+priv fn own_write_spares(m: compiler.BirModule, f: compiler.BirFunction, mut om: OwnMemo, lay: OwnLeafLayout, bt: Vec<bool>, at: compiler.BirPlace) -> OwnWriteSpares {
+    if own_plain_write(m, f, mut om, at) { return .All }
+    if !lay.any_s_split { return .Nothing }
+    let (lo, hi, _, _) = own_place_leaves_ty(lay, om.leaf_types, f, at)
+    if hi - lo == 1u64 && own_leaf_owns_all(m, f, mut om, lay, bt, at.root, lo) { .OwnedEntry } else { .Nothing }
 }
 /// Whether `lender` reaches past its root slot's own cells: through a `Deref`, or into a slice's
 /// elements, which a `[T]` cell only points at (an array's are inline, a buf's are freed with it).
@@ -1410,9 +1467,8 @@ priv fn own_call_inout_loans(m: compiler.BirModule, f: compiler.BirFunction, mem
         }
     }
 }
-/// `plain`: `u` overwrites only scalars and shared views in the cells it names (`own_plain_write`),
-/// so it cannot end a parameter's entry loan on what those views point at.
-priv fn own_check_kill_word(m: compiler.BirModule, f: compiler.BirFunction, arena: LoanArena, u: OwnPlaceUse, h: u32, wi: u64, raw_mask: u64, interior: bool, is_slot: bool, plain: bool) -> bool {
+/// `spares`: the parameter entry loans `u` cannot end, from the cells it names (`own_write_spares`).
+priv fn own_check_kill_word(m: compiler.BirModule, f: compiler.BirFunction, arena: LoanArena, u: OwnPlaceUse, h: u32, wi: u64, raw_mask: u64, interior: bool, is_slot: bool, spares: OwnWriteSpares) -> bool {
     let mask = if interior { raw_mask & (if wi < arena.excl_mask.len() { arena.excl_mask[wi] } else { 0u64 }) } else { raw_mask }
     while mask != 0 {
         let tz = mask.trailing_zeros(); mask = mask & (mask - 1)
@@ -1421,7 +1477,7 @@ priv fn own_check_kill_word(m: compiler.BirModule, f: compiler.BirFunction, aren
             || (sp.kind is .Referent { role: .InoutCapture } && own_place_eq(sp.lender, u.place))
         let self_cap = own_runs_own_capture(m, f, u, h, is_slot) && self_cap_kind
         let is_self_slot = is_slot && sp.lender.root == h && sp.lender.projections.len() == 0
-        if !is_self_slot && !(sp.kind is .Referent { .. } && plain)
+        if !is_self_slot && !spares.spares(sp.kind)
             && own_use_kills(m, f, u, sp.lender, sp.kind is .Capture { .. }) && !self_cap
         {
             return true
@@ -1429,16 +1485,16 @@ priv fn own_check_kill_word(m: compiler.BirModule, f: compiler.BirFunction, aren
     }
     false
 }
-priv fn own_check_kill_table(m: compiler.BirModule, f: compiler.BirFunction, arena: LoanArena, lt: LoanTable, owner: Vec<u32>, u: OwnPlaceUse, interior: bool, is_slot: bool, plain: bool) -> bool {
+priv fn own_check_kill_table(m: compiler.BirModule, f: compiler.BirFunction, arena: LoanArena, lt: LoanTable, owner: Vec<u32>, u: OwnPlaceUse, interior: bool, is_slot: bool, spares: OwnWriteSpares) -> bool {
     for i: u64 in 0..lt.active.len() {
         let h = lt.active.items.get(i); let hu = h.to_u64()
         let raw_h = if owner.len() > 0 { owner[hu] } else { h }
         let b0 = lt.w0.get(hu)
-        if b0 != 0 && own_check_kill_word(m, f, arena, u, raw_h, 0, b0, interior, is_slot, plain) { return true }
+        if b0 != 0 && own_check_kill_word(m, f, arena, u, raw_h, 0, b0, interior, is_slot, spares) { return true }
         if lt.has_overflow {
             for oi: u64 in 0..lt.rows[hu].len() {
                 let b = lt.rows[hu][oi]
-                if b != 0 && own_check_kill_word(m, f, arena, u, raw_h, oi + 1, b, interior, is_slot, plain) { return true }
+                if b != 0 && own_check_kill_word(m, f, arena, u, raw_h, oi + 1, b, interior, is_slot, spares) { return true }
             }
         }
     }
@@ -1773,7 +1829,7 @@ priv fn own_check_return_word(
                 // A published worker outcome leaves the worker frame and scope; only a
                 // non-borrowing `ParamBorrow` entry self-loan (such as a copied plain `Copy`
                 // struct) may remain.
-                if borrows || !(sp.kind is .Referent { role: .Entry }) {
+                if borrows || !(sp.kind is .Referent { role: .Entry | .OwnedEntry }) {
                     fail own_fail(f, bi, ni, OwnRule.BorrowedReturn)
                 }
             }
@@ -1874,7 +1930,15 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                 let (slo, shi) = own_slot_range(lay, si.to_u32())
                 let wi = (sid.to_u64() >> 6).to_u32(); let bit = 1u64 << (sid.to_u64() & 63)
                 for lf: u64 in slo..shi {
-                    entry_s[0].push((lf.to_u32(), wi, bit))
+                    let role = own_entry_leaf_role(m, f, mut om, lay, bt, si.to_u32(), lf)
+                    if role is .Entry {
+                        entry_s[0].push((lf.to_u32(), wi, bit))
+                    } else {
+                        let oid = arena_intern(
+                            mut arena, own_slot_place(si.to_u32()), .Referent { role },
+                        ).to_u64()
+                        entry_s[0].push((lf.to_u32(), (oid >> 6).to_u32(), 1u64 << (oid & 63)))
+                    }
                 }
                 if lay.any_s_split && shi - slo > 1u64 {
                     entry_root[0].push((si.to_u32(), wi, bit))
@@ -1900,13 +1964,13 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                         if pdr != std.u32.MAX && u.kind is OwnPlaceKind.Write && u.place.root == pdr && u.place.projections.len() == 0 { continue }
                         if u.kind is OwnPlaceKind.Mutate || u.kind is OwnPlaceKind.Write || u.kind is OwnPlaceKind.Interior {
                             let interior = u.kind is OwnPlaceKind.Interior
-                            let plain = own_plain_write(m, f, mut om, u.place)
-                            if own_check_kill_table(m, f, arena, rloans, lay.r_owner, u, interior, false, plain)
-                                || own_check_kill_table(m, f, arena, sloans, lay.s_owner, u, interior, true, plain) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
+                            let spares = own_write_spares(m, f, mut om, lay, bt, u.place)
+                            if own_check_kill_table(m, f, arena, rloans, lay.r_owner, u, interior, false, spares)
+                                || own_check_kill_table(m, f, arena, sloans, lay.s_owner, u, interior, true, spares) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
                             // A marker is no slot's own entry, so no self-loan is exempt (as for `rloans`):
-                            // a write to the lent root that is not plain kills its entry loan too.
+                            // a write to the lent root kills its entry loan too, unless it spares it.
                             for (_, sid) in marks {
-                                if own_check_kill_word(m, f, arena, u, std.u32.MAX, sid.to_u64() >> 6, 1u64 << (sid.to_u64() & 63), interior, false, plain) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
+                                if own_check_kill_word(m, f, arena, u, std.u32.MAX, sid.to_u64() >> 6, 1u64 << (sid.to_u64() & 63), interior, false, spares) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
                             }
                         }
                     }

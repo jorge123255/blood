@@ -1156,3 +1156,163 @@ test "verify_bir_own: whole-slot LendingTemp read skips cell loan only without i
         if drop_a { assert got is .Some(.LenderKilled) } else { assert got is .None }
     }
 }
+
+/// `fl_module` plus `fl.ViewBufs { a: View<Str>, b: Buf<U64>, c: Buf<U64> }` and its twin without
+/// the view, `fl.Bufs { b: Buf<U64>, c: Buf<U64> }`; returns their type indices.
+priv fn fl_view_bufs_module() -> (compiler.BirModule, u32, u32) {
+    let m = fl_module()
+    let b = compiler.BirField { name: "b", ty: 4 }
+    let c = compiler.BirField { name: "c", ty: 4 }
+    let with_view = fl_add_struct(mut m, "fl.ViewBufs", [compiler.BirField { name: "a", ty: 3 }, b.clone(), c.clone()], .Default, 0, false, false, false)
+    let plain = fl_add_struct(mut m, "fl.Bufs", [b, c], .Default, 0, false, false, false)
+    (m, with_view, plain)
+}
+
+/// One parameter `p` (slot 0, type `pty`, kind `kind`) and a slice local (slot 1): `r0 = 0`,
+/// `r1 = 1`, then `body` over registers typed `tail` (from `r2` on), then the returned unit in the
+/// last register.
+priv fn fl_param_fn(pty: u32, kind: compiler.BirSlotKind, body: Vec<compiler.BirInst>, tail: Vec<u32>) -> compiler.BirFunction {
+    let no = compiler.RcFlags { borrowed: false, needs_zero: false }
+    let p = compiler.BirSlot { id: 0, name: "p", ty: pty, kind, ownership: .Ordinary }
+    let held = compiler.BirSlot { id: 1, name: "held", ty: 5, kind: .Local, ownership: .Ordinary }
+    let reg_types: Vec<u32> = [2, 2]
+    for t in tail { reg_types.push(t) }
+    let ret = reg_types.len().to_u32()
+    reg_types.push(0)
+    let insts: Vec<compiler.BirInst> = [fl_u64(0, 0), fl_u64(1, 1)]
+    let rows: Vec<compiler.InstOwnership> = [fl_io(), fl_io()]
+    for inst in body {
+        rows.push(if inst.op is .StorePlace { place, .. } && place.root == 1 { fl_chg(1, .Init) } else { fl_io() })
+        insts.push(inst.clone())
+    }
+    insts.push(fl_unit(ret)); rows.push(fl_io())
+    let nr = reg_types.len()
+    fl_fn([p, held], reg_types, insts, ret, Vec.filled(nr, no), [no, no], [.Init, .Uninit], rows)
+}
+
+/// The verdict for `fl_param_fn`.
+priv fn fl_param_err(m: compiler.BirModule, pty: u32, kind: compiler.BirSlotKind, body: Vec<compiler.BirInst>, tail: Vec<u32>) -> Option<OwnRule> {
+    fl_err(m, fl_param_fn(pty, kind, body, tail))
+}
+
+priv fn fl_slice_of(dst: u32, place: compiler.BirPlace, writable: bool) -> compiler.BirInst {
+    fl_inst(.BufSlice { dst, elem_ty: 2, place: place.clone(), start: 0, end: 1, writable, bounds: .Checked }, .None)
+}
+
+priv fn fl_push(place: compiler.BirPlace) -> compiler.BirInst { fl_inst(.BufPush { place: place.clone(), elem: 1 }, .None) }
+
+priv fn fl_copy(dst: u32, src: u32) -> compiler.BirInst { fl_inst(.Copy { dst, src }, .None) }
+
+priv fn fl_mut_arg(at: compiler.BirPlace) -> compiler.BirCallArg { .ByPlace { place: at.clone(), convention: .Inout } }
+
+priv fn fl_call_mut(dst: u32, at: compiler.BirPlace) -> compiler.BirInst {
+    fl_inst(.Call { dst, callee: 0, args: [fl_mut_arg(at)] }, .None)
+}
+
+priv fn fl_call_mut_pair(dst: u32, first: compiler.BirPlace, second: compiler.BirPlace) -> compiler.BirInst {
+    fl_inst(.Call { dst, callee: 0, args: [fl_mut_arg(first), fl_mut_arg(second)] }, .None)
+}
+
+test "verify_bir_own: a slice of an owned field survives a write to a sibling owned field of a view-holding parameter" {
+    let (m, vb, _) = fl_view_bufs_module()
+    let held = fl_root(1)
+    let b = fl_field(0, 1, 4)
+    let c = fl_field(0, 2, 4)
+    for kind in [compiler.BirSlotKind.ParamInout, compiler.BirSlotKind.ParamValue] {
+        for writable in [false, true] {
+            // let s = p.b[..]; p.c.push(1); use(s)
+            assert fl_param_err(m, vb, kind, [fl_slice_of(2, b, writable), fl_push(c), fl_copy(3, 2)], [5, 5]) is .None
+            // held = p.b[..]; call(mut held, mut p.c)
+            assert fl_param_err(m, vb, kind, [fl_slice_of(2, b, writable), fl_store(1, 2), fl_call_mut_pair(3, held, c)], [5, 0]) is .None
+        }
+    }
+    // The order of the two owned leaves does not matter.
+    assert fl_param_err(m, vb, .ParamInout, [fl_slice_of(2, c, true), fl_push(b), fl_copy(3, 2)], [5, 5]) is .None
+}
+
+test "verify_bir_own: a view-holding parameter still refuses writes that can reach a live borrow" {
+    let (m, vb, _) = fl_view_bufs_module()
+    let whole = fl_root(0)
+    let held = fl_root(1)
+    let a = fl_field(0, 0, 3)
+    let b = fl_field(0, 1, 4)
+    let c = fl_field(0, 2, 4)
+    let view_copy = fl_inst(.LoadPlace { dst: 2, place: a }, .None)
+    let forwarded = fl_inst(.Call { dst: 3, callee: 0, args: [.ByValue { reg: 2, convention: .Read }] }, .None)
+    for kind in [compiler.BirSlotKind.ParamInout, compiler.BirSlotKind.ParamValue] {
+        // let s = p.b[..]; p.b.push(1); use(s): the slice's own place is written.
+        assert fl_param_err(m, vb, kind, [fl_slice_of(2, b, false), fl_push(b), fl_copy(3, 2)], [5, 5]) is .Some(.LenderKilled)
+        // held = p.b[..]; call(mut held, mut p.b)
+        assert fl_param_err(m, vb, kind, [fl_slice_of(2, b, true), fl_store(1, 2), fl_call_mut_pair(3, held, b)], [5, 0]) is .Some(.LenderKilled)
+        // let s = p.b[..]; call(mut p); use(s): the whole parameter is written.
+        assert fl_param_err(m, vb, kind, [fl_slice_of(2, b, false), fl_call_mut(3, whole), fl_copy(4, 2)], [5, 0, 5]) is .Some(.LenderKilled)
+        // let v = p.a; p.c.push(1); use(v): a copy of the view field keeps the whole entry loan.
+        assert fl_param_err(m, vb, kind, [view_copy.clone(), fl_push(c), fl_copy(3, 2)], [3, 3]) is .Some(.LenderKilled)
+        // let v = p.a; call(mut p.c); use(v)
+        assert fl_param_err(m, vb, kind, [view_copy.clone(), fl_call_mut(3, c), fl_copy(4, 2)], [3, 0, 3]) is .Some(.LenderKilled)
+        // let s = call(p.b[..]); p.c.push(1); use(s): a borrow forwarded through a call stays whole.
+        assert fl_param_err(m, vb, kind, [fl_slice_of(2, b, false), forwarded.clone(), fl_push(c), fl_copy(4, 3)], [5, 5, 5]) is .Some(.LenderKilled)
+    }
+}
+
+test "verify_bir_own: a parameter without a view field judges its owned fields the same way" {
+    let (m, _, plain) = fl_view_bufs_module()
+    let whole = fl_root(0)
+    let held = fl_root(1)
+    let b = fl_field(0, 0, 4)
+    let c = fl_field(0, 1, 4)
+    assert fl_param_err(m, plain, .ParamInout, [fl_slice_of(2, b, true), fl_push(c), fl_copy(3, 2)], [5, 5]) is .None
+    assert fl_param_err(m, plain, .ParamInout, [fl_slice_of(2, b, true), fl_store(1, 2), fl_call_mut_pair(3, held, c)], [5, 0]) is .None
+    assert fl_param_err(m, plain, .ParamInout, [fl_slice_of(2, b, false), fl_push(b), fl_copy(3, 2)], [5, 5]) is .Some(.LenderKilled)
+    assert fl_param_err(m, plain, .ParamInout, [fl_slice_of(2, b, false), fl_call_mut(3, whole), fl_copy(4, 2)], [5, 0, 5]) is .Some(.LenderKilled)
+}
+
+test "verify_bir_own: a view field pointed into a sibling owned field blocks writes to that field" {
+    let m = fl_module()
+    let buf = compiler.BirField { name: "owner", ty: 4 }
+    let tied = fl_add_struct(mut m, "fl.Tied", [compiler.BirField { name: "v", ty: 6 }, buf, compiler.BirField { name: "other", ty: 4 }], .Default, 0, false, false, false)
+    let v = fl_field(0, 0, 6)
+    let owner = fl_field(0, 1, 4)
+    let other = fl_field(0, 2, 4)
+    let lend = fl_inst(.LendPlace { dst: 2, place: owner.clone() }, .None)
+    let tie = fl_inst(.StorePlace { place: v.clone(), src: 2 }, .None)
+    let read = fl_inst(.LoadPlace { dst: 3, place: v.clone() }, .None)
+    // p.v = &p.owner; p.owner.push(1); read p.v
+    assert fl_param_err(m, tied, .ParamInout, [lend.clone(), tie.clone(), fl_push(owner), read.clone()], [6, 6]) is .Some(.LenderKilled)
+    // p.v = &p.owner; call(mut p.owner); read p.v
+    assert fl_param_err(m, tied, .ParamInout, [lend.clone(), tie.clone(), fl_call_mut(4, owner), read.clone()], [6, 6, 0]) is .Some(.LenderKilled)
+    // p.v = &p.owner; p.other.push(1); read p.v
+    assert fl_param_err(m, tied, .ParamInout, [lend, tie, fl_push(other), read], [6, 6]) is .None
+}
+
+test "verify_bir_own: a field whose type the module cannot resolve keeps the whole entry loan" {
+    let m = fl_module()
+    // A buffer of a nominal with no struct row: nothing proves its elements hold no borrow.
+    let hidden_def = m.refs.len().to_u32()
+    m.refs.push(compiler.BirRef.Layout { id: compiler.layout_hash_str("fl.Hidden") })
+    let hidden = m.types.len().to_u32()
+    m.types.push(compiler.BirTypeNode.Struct { def: hidden_def })
+    let hidden_buf = m.types.len().to_u32()
+    m.types.push(compiler.BirTypeNode.Buf { elem: hidden })
+    let hidden_view = m.types.len().to_u32()
+    m.types.push(compiler.BirTypeNode.View { elem: hidden_buf })
+    let holder = fl_add_struct(mut m, "fl.ViewHidden", [compiler.BirField { name: "a", ty: 3 }, compiler.BirField { name: "b", ty: 4 }, compiler.BirField { name: "c", ty: hidden_buf }, compiler.BirField { name: "d", ty: 4 }], .Default, 0, false, false, false)
+    let b = fl_field(0, 1, 4)
+    let c = fl_field(0, 2, hidden_buf)
+    let d = fl_field(0, 3, 4)
+    let cases: Vec<(compiler.BirFunction, Option<OwnRule>)> = [
+        // let s = p.b[..]; call(mut p.c); use(s): the write may go through a borrow `c` holds.
+        (fl_param_fn(holder, .ParamInout, [fl_slice_of(2, b, false), fl_call_mut(3, c), fl_copy(4, 2)], [5, 0, 5]), .Some(.LenderKilled)),
+        // let r = &p.c; p.b.push(1); use(r): `r` may hold what `c` borrows.
+        (fl_param_fn(holder, .ParamInout, [fl_inst(.LendPlace { dst: 2, place: c }, .None), fl_push(b), fl_copy(3, 2)], [hidden_view, hidden_view]), .Some(.LenderKilled)),
+        // The two resolved owned fields still pass together.
+        (fl_param_fn(holder, .ParamInout, [fl_slice_of(2, b, false), fl_push(d), fl_copy(3, 2)], [5, 5]), .None),
+    ]
+    for (f, want) in cases {
+        // A return refuses the unresolved slot outright; a body that traps is judged on its loans.
+        assert fl_err(m, f) is .Some(.Dimensions)
+        let trapped = f.clone()
+        trapped.blocks[0].term = .Trap { kind: .AssertionFailed, origin: .None }
+        assert fl_err(m, trapped) == want
+    }
+}
