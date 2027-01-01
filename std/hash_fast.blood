@@ -78,6 +78,36 @@ pub fn std.hash.crc32_from(crc: u32, d: [u8]) -> u32 {
     }
 }
 
+/// CRC-32/MPEG-2, the checksum of MPEG-2 transport stream tables (PSI/SI sections) and of the
+/// STM32 CRC unit: polynomial 0x04C11DB7 taken most significant bit first, start value
+/// `0xffff_ffff`, no bit reflection and no final XOR. `crc32_mpeg2` of the ASCII bytes
+/// `123456789` is `0x0376_e6e7`, and of no bytes `0xffff_ffff`. It is not [[std.hash.crc32]]: the
+/// two share the polynomial and differ in bit order and in the final XOR. The bit-wise complement
+/// of the result is CRC-32/BZIP2.
+///
+/// `crc` continues an earlier checksum: `crc32_mpeg2(b, crc32_mpeg2(a))` is the `crc32_mpeg2` of
+/// `a` followed by `b`. With no final XOR the value is the register itself, so the default start
+/// is `0xffff_ffff`, not `0` as for [[std.hash.crc32_from]]. A section that ends with its own
+/// big-endian CRC gives `0`. Four bytes a step over `CRC32_MPEG2_T` (4 KiB), then a byte at a
+/// time for the 0..3 byte tail.
+@overflow(wrap)
+pub fn std.hash.crc32_mpeg2(d: [u8], crc: u32 = 0xffff_ffffu32) -> u32 {
+    let c: u32 = crc
+    let n: u64 = d.len()
+    let i: u64 = 0u64
+    while i + 4u64 <= n {
+        let w: u32 = std.bytes.load_u32_be(d, i) ^ c
+        c = (CRC32_MPEG2_T[3][(w >> 24).to_u64()] ^ CRC32_MPEG2_T[2][((w >> 16) & 255u32).to_u64()])
+            ^ (CRC32_MPEG2_T[1][((w >> 8) & 255u32).to_u64()] ^ CRC32_MPEG2_T[0][(w & 255u32).to_u64()])
+        i += 4u64
+    }
+    while i < n {
+        c = CRC32_MPEG2_T[0][((c >> 24) ^ d[i].to_u32()).to_u64()] ^ (c << 8)
+        i += 1u64
+    }
+    c
+}
+
 /// Slicing-by-8 IEEE CRC-32 update for inputs shorter than 32 bytes (with a 4-byte table step
 /// before the 0..3 byte tail), reusing `CRC32_T[0..8]` (8 KiB) and [[crc32_step8]] without
 /// pulling in `CRC32_SHIFT1024`.
@@ -187,6 +217,34 @@ fn std.hash.crc32_tables_from(crc: u32, d: [u8]) -> u32 {
 priv const CRC32_T: [[u32; 256]; 8] = crc32_tables_lo();
 priv const CRC32_T_HI: [[u32; 256]; 8] = crc32_tables_hi();
 priv const CRC32_SHIFT1024: [[u32; 256]; 4] = crc32_make_shift1024();
+
+/// `CRC32_MPEG2_T[k][n]` holds the remainder of byte `n` after `8 * (k + 1)` shift-and-xor steps
+/// of `0x04C11DB7`, most significant bit first: table 3 takes the first byte of a four-byte word
+/// and table 0 the last.
+priv const CRC32_MPEG2_T: [[u32; 256]; 4] = crc32_mpeg2_tables();
+
+priv fn crc32_mpeg2_tables() -> [[u32; 256]; 4] {
+    let all: [[u32; 256]; 4] = [[0u32; 256]; 4]
+    let base: [u32; 256] = [0u32; 256]
+    for n in 0u64..256u64 {
+        let c: u32 = n.to_u32() << 24
+        for _ in 0u64..8u64 {
+            c = if (c & 0x8000_0000u32) != 0u32 { (c << 1) ^ 0x04c1_1db7u32 } else { c << 1 }
+        }
+        base[n] = c
+    }
+    all[0] = base
+    for k in 1u64..4u64 {
+        let prev_row: [u32; 256] = all[k - 1u64]
+        let row: [u32; 256] = [0u32; 256]
+        for n in 0u64..256u64 {
+            let prev: u32 = prev_row[n]
+            row[n] = (prev << 8) ^ base[(prev >> 24).to_u64()]
+        }
+        all[k] = row
+    }
+    all
+}
 
 priv fn crc32_gf2_mul_vec(mat: [u32; 32], vec: u32) -> u32 {
     let sum: u32 = 0u32

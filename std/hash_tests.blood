@@ -768,6 +768,64 @@ test "crc32 pinned vectors and every length matches the polynomial" {
     }
 }
 
+/// CRC-32/MPEG-2 a bit at a time: polynomial 0x04C11DB7 shifted left, no reflection, no final XOR.
+priv fn crc32_mpeg2_bitwise(start: u32, d: [u8]) -> u32 {
+    let c: u32 = start
+    for b in d {
+        c = c ^ (b.to_u32() << 24)
+        for _k in 0..8 {
+            c = if (c & 0x8000_0000) != 0 { (c << 1) ^ 0x04c1_1db7 } else { c << 1 }
+        }
+    }
+    c
+}
+
+test "crc32_mpeg2 matches the catalogue check value, bzip2's block checksums and the polynomial" {
+    // The check value of the CRC catalogue entry CRC-32/MPEG-2.
+    assert std.hash.crc32_mpeg2("123456789") == 0x0376_e6e7u32
+    assert std.hash.crc32_mpeg2(b"123456789") == 0x0376_e6e7u32
+    assert std.hash.crc32_mpeg2("") == 0xffff_ffffu32
+    // The complement of the block checksum libbz2 writes for the same bytes (CRC-32/BZIP2 is this
+    // CRC with a final XOR): the outside oracle.
+    assert std.hash.crc32_mpeg2("abc") == 0x9b73_448cu32
+    assert std.hash.crc32_mpeg2("The quick brown fox jumps over the lazy dog") == 0xba62_119eu32
+    let big: std.bytes.Bytes = make_pattern(100003)
+    let p: [u8] = big.view_of()
+    assert std.hash.crc32_mpeg2(p[0..4096]) == 0x3610_6083u32
+    assert std.hash.crc32_mpeg2(p) == 0xd87b_7e79u32
+    // It is not the reflected CRC-32 of gzip, nor that one without its final XOR.
+    assert std.hash.crc32_mpeg2("123456789") != std.hash.crc32("123456789")
+    assert std.hash.crc32_mpeg2("123456789") != (std.hash.crc32("123456789") ^ 0xffff_ffffu32)
+    // Every length through 67 at five alignments puts the four-byte step and the byte tail at
+    // every phase; a continuation re-enters at every offset.
+    for off in 0..5 {
+        for n in 0..68 {
+            let v: [u8] = p[off..off + n]
+            let want: u32 = crc32_mpeg2_bitwise(0xffff_ffffu32, v)
+            assert std.hash.crc32_mpeg2(v) == want
+            for at in 0..(n + 1) {
+                assert std.hash.crc32_mpeg2(v[at..n], std.hash.crc32_mpeg2(v[0..at])) == want
+            }
+        }
+    }
+    // Any start value, not only the all-ones one.
+    for start in [0u32, 1u32, 0x8000_0000u32, 0xdead_beefu32] {
+        for n in [0u64, 1, 3, 4, 5, 64, 1001] {
+            assert std.hash.crc32_mpeg2(p[7..7 + n], start) == crc32_mpeg2_bitwise(start, p[7..7 + n])
+        }
+    }
+    // A section followed by its own big-endian CRC checks to zero, as an MPEG-2 demultiplexer
+    // tests a table.
+    let sect: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64)
+    sect.push_bytes(p[11..60])
+    let crc: u32 = std.hash.crc32_mpeg2(sect.view_of())
+    sect.push_byte((crc >> 24).to_u8())
+    sect.push_byte(((crc >> 16) & 0xff).to_u8())
+    sect.push_byte(((crc >> 8) & 0xff).to_u8())
+    sect.push_byte((crc & 0xff).to_u8())
+    assert std.hash.crc32_mpeg2(sect.view_of()) == 0u32
+}
+
 test "crc32 of 4 MiB equals zlib's answer, one shot and in three parts" {
     let n: u64 = 4 * 1024 * 1024
     let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)

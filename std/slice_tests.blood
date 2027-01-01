@@ -3467,6 +3467,78 @@ test "slice get, first, and last borrow scalars, heap strings, and linear items"
     assert lin_drain_sum(move lv) == 110
 }
 
+test "slice contains matches a plain loop on slices, byte slices, arrays and heap strings" {
+    let empty: Vec<u64> = []
+    assert !empty.view_of().contains(0)
+
+    // Fixed arrays, by value and as a literal.
+    let primes: [u32; 5] = [2, 3, 5, 7, 11]
+    assert primes.contains(2u32)
+    assert primes.contains(11u32)
+    assert !primes.contains(4u32)
+    assert [2u32, 3, 5].contains(5)
+    assert !primes[0..0].contains(2u32)
+    assert primes[1..3].contains(5u32)
+    assert !primes[1..3].contains(7u32)
+
+    // Byte slices and byte arrays.
+    let bs: [u8] = b"transport stream"
+    assert bs.contains(0x20u8)
+    assert !bs.contains(0x7au8)
+    let sync: [u8; 4] = [0x47, 0x40, 0x00, 0x10]
+    assert sync.contains(0x47u8)
+    assert !sync.contains(0x48u8)
+
+    // Every length through 50 with the needle at every place and absent: crosses the
+    // sixteen-item blocks and the tail.
+    let pool: Vec<u64> = []
+    for i in 0u64..50 { pool.push(i * 7 + 3) }
+    let ps = pool.view_of()
+    for n in 0u64..51 {
+        let part: [u64] = ps[0..n]
+        assert !part.contains(999_999)
+        assert !part.contains(n * 7 + 3)
+        for at in 0u64..n {
+            assert part.contains(at * 7 + 3)
+            assert part[at..n].contains(at * 7 + 3)
+            assert !part[at + 1..n].contains(at * 7 + 3)
+        }
+    }
+
+    // Items that own heap memory compare by `std.Eq`, not by address.
+    let a = "slice-contains-heap-alpha-".concat("beyond-inline-cap")
+    let b = "slice-contains-heap-beta-".concat("beyond-inline-cap")
+    let words: Vec<str> = [a.clone(), b.clone()]
+    let ws = words.view_of()
+    assert ws.contains(a)
+    assert ws.contains("slice-contains-heap-beta-".concat("beyond-inline-cap"))
+    assert !ws.contains("slice-contains-heap-gamma-".concat("beyond-inline-cap"))
+
+    // `Vec.contains` is the same search.
+    assert pool.contains(3) == ps.contains(3)
+    assert pool.contains(4) == ps.contains(4)
+}
+
+test "slice first and last reach a Vec, a fixed array and a byte slice" {
+    let v: Vec<u64> = [10, 20, 30]
+    assert std.slice.first(v).cloned() == .Some(10)
+    assert std.slice.last(v).cloned() == .Some(30)
+    assert v[..].first().cloned() == .Some(10)
+    assert v.view_of().last().cloned() == .Some(30)
+    let none: Vec<u64> = []
+    assert std.slice.first(none).is_none()
+    assert std.slice.last(none).is_none()
+
+    let arr: [u32; 3] = [2, 3, 5]
+    assert arr.first().cloned() == .Some(2u32)
+    assert arr.last().cloned() == .Some(5u32)
+
+    let bs: [u8] = b"abc"
+    assert bs.first().cloned() == .Some(0x61u8)
+    assert bs.last().cloned() == .Some(0x63u8)
+    assert bs[0..0].first().is_none()
+}
+
 test "slice find borrows first match, short-circuits, propagates failures, and handles bytes" {
     let empty: Vec<Pair64> = []
     assert empty.view_of().find { p => p.key == 1 }.is_none()

@@ -64,7 +64,8 @@
 /// [[std.i64.checked_neg]].
 ///
 /// Casts. Integer to integer keeps the low bits (sign- or zero-extending when widening), integer
-/// to float rounds to nearest, float to integer saturates (NaN gives 0), float to float rounds.
+/// to float rounds to nearest, float to integer saturates (NaN gives 0), float to float rounds,
+/// and `bool` gives `1` or `0` ([[std.bool.to_u8]], [[std.bool.to_u64]]).
 /// Covers [[std.u8.to_u16]], [[std.u8.to_u32]], [[std.u8.to_u64]], [[std.u8.to_i8]],
 /// [[std.u8.to_i16]], [[std.u8.to_i32]], [[std.u8.to_i64]], [[std.u8.to_f32]],
 /// [[std.u8.to_f64]], [[std.u16.to_u8]], [[std.u16.to_u32]], [[std.u16.to_u64]],
@@ -937,6 +938,52 @@ pub fn std.u32.saturating_sub(lhs: u32, rhs: u32) -> u32 {
     }
 }
 
+/// `lhs - rhs`, or `0` when `rhs` is the larger: [[std.u64.saturating_sub]] at `u16` width.
+@inline
+pub fn std.u16.saturating_sub(lhs: u16, rhs: u16) -> u16 {
+    if lhs > rhs {
+        lhs - rhs
+    } else {
+        0
+    }
+}
+
+/// `lhs - rhs`, or `0` when `rhs` is the larger: [[std.u64.saturating_sub]] at `u8` width.
+@inline
+pub fn std.u8.saturating_sub(lhs: u8, rhs: u8) -> u8 {
+    if lhs > rhs {
+        lhs - rhs
+    } else {
+        0
+    }
+}
+
+/// `lhs - rhs`, clamped to the range of `i8`.
+@inline
+pub fn std.i8.saturating_sub(lhs: i8, rhs: i8) -> i8 {
+    let s = lhs.to_i16().wrapping_sub(rhs.to_i16())
+    if s > std.i8.MAX.to_i16() {
+        std.i8.MAX
+    } else if s < std.i8.MIN.to_i16() {
+        std.i8.MIN
+    } else {
+        s.to_i8()
+    }
+}
+
+/// `lhs - rhs`, clamped to the range of `i16`.
+@inline
+pub fn std.i16.saturating_sub(lhs: i16, rhs: i16) -> i16 {
+    let s = lhs.to_i32().wrapping_sub(rhs.to_i32())
+    if s > std.i16.MAX.to_i32() {
+        std.i16.MAX
+    } else if s < std.i16.MIN.to_i32() {
+        std.i16.MIN
+    } else {
+        s.to_i16()
+    }
+}
+
 /// `lhs - rhs`, clamped to the range of `i32`.
 @inline
 pub fn std.i32.saturating_sub(lhs: i32, rhs: i32) -> i32 {
@@ -961,6 +1008,38 @@ pub fn std.i64.saturating_sub(lhs: i64, rhs: i64) -> i64 {
     } else {
         s
     }
+}
+
+/// `lhs / rhs` rounded up: the least `q` with `q * rhs >= lhs`, so `7.div_ceil(2)` is `4` and
+/// `8.div_ceil(2)` is `4`. Cannot overflow. Traps `division_by_zero` when `rhs` is `0`, as `/` does.
+@inline
+pub fn std.u8.div_ceil(lhs: u8, rhs: u8) -> u8 {
+    let q = lhs / rhs
+    if lhs % rhs != 0 { q + 1 } else { q }
+}
+
+/// `lhs / rhs` rounded up: [[std.u8.div_ceil]] at `u16` width. Traps `division_by_zero` when
+/// `rhs` is `0`, as `/` does.
+@inline
+pub fn std.u16.div_ceil(lhs: u16, rhs: u16) -> u16 {
+    let q = lhs / rhs
+    if lhs % rhs != 0 { q + 1 } else { q }
+}
+
+/// `lhs / rhs` rounded up: [[std.u8.div_ceil]] at `u32` width. Traps `division_by_zero` when
+/// `rhs` is `0`, as `/` does.
+@inline
+pub fn std.u32.div_ceil(lhs: u32, rhs: u32) -> u32 {
+    let q = lhs / rhs
+    if lhs % rhs != 0 { q + 1 } else { q }
+}
+
+/// `lhs / rhs` rounded up: [[std.u8.div_ceil]] at `u64` width, so `n.div_ceil(16)` counts the
+/// 16-byte blocks that hold `n` bytes. Traps `division_by_zero` when `rhs` is `0`, as `/` does.
+@inline
+pub fn std.u64.div_ceil(lhs: u64, rhs: u64) -> u64 {
+    let q = lhs / rhs
+    if lhs % rhs != 0 { q + 1 } else { q }
 }
 
 /// The magnitude of `x`, the most negative i32 exact: i32.MIN's is 2^31.
@@ -1378,3 +1457,15 @@ pub fn std.f16.black_box(x: f16) -> f16 = @intrinsic("black_box");
 pub fn std.f32.black_box(x: f32) -> f32 = @intrinsic("black_box");
 pub fn std.f64.black_box(x: f64) -> f64 = @intrinsic("black_box");
 pub fn std.bool.black_box(x: bool) -> bool = @intrinsic("black_box");
+
+/// `1` for `true` and `0` for `false`.
+@inline
+pub fn std.bool.to_u8(x: bool) -> u8 {
+    if x { 1 } else { 0 }
+}
+
+/// `1` for `true` and `0` for `false`: [[std.bool.to_u8]] at `u64` width, for counts and offsets.
+@inline
+pub fn std.bool.to_u64(x: bool) -> u64 {
+    if x { 1 } else { 0 }
+}
