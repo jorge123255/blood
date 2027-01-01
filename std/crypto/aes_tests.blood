@@ -19,8 +19,8 @@ priv const AES_TEST_CTR_IV: str = "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
 /// Upper bounds the piecewise tests draw each piece length under.
 priv const AES_TEST_PIECE_MAX: [u64; 8] = [1, 15, 16, 17, 33, 300, 1100, 5000]
 
-/// The route a CTR call takes: the public dispatch, the bit-sliced path alone, or the hardware
-/// path alone.
+/// The route a CTR or block-decryption call takes: the public dispatch, the bit-sliced path
+/// alone, or the hardware path alone.
 @derive(Copy, Eq)
 priv enum AesTestPath {
     Dispatch
@@ -75,6 +75,24 @@ priv fn aes_test_ctr_xor(path: AesTestPath, k: AesKey, mut c: AesCtr, mut data: 
     }
 }
 
+priv fn aes_test_decrypt_ecb(path: AesTestPath, k: AesKey, mut data: [u8]) fails { AesError } {
+    let rounds = k.rounds().to_u64()
+    match path {
+        .Dispatch => k.decrypt_ecb(mut data)?
+        .Soft => aes_decrypt_blocks_sw(k.planes, rounds, mut data)
+        .Hard => { assert aes_decrypt_blocks_hw(k.rk[0..16 * (rounds + 1)], mut data) }
+    }
+}
+
+priv fn aes_test_decrypt_cbc(path: AesTestPath, k: AesKey, mut iv: [u8; 16], mut data: [u8]) fails { AesError } {
+    let rounds = k.rounds().to_u64()
+    match path {
+        .Dispatch => k.decrypt_cbc(mut iv, mut data)?
+        .Soft => aes_cbc_decrypt_sw(k.planes, rounds, mut iv, mut data)
+        .Hard => { assert aes_cbc_decrypt_hw(k.rk[0..16 * (rounds + 1)], mut iv, mut data) }
+    }
+}
+
 /// `data` after one CTR call from `iv` along `path`.
 priv fn aes_test_ctr_once(path: AesTestPath, k: AesKey, iv: [u8; 16], data: [u8]) -> Vec<u8> {
     let out = data.to_vec()
@@ -100,8 +118,11 @@ test "AES single blocks match FIPS 197 appendices B, C.1 and C.3 in both directi
         let soft: Vec<u8> = gcmt_hex(case.1)
         aes_encrypt_blocks_sw(k.planes, k.rounds().to_u64(), mut soft[..])
         assert std.enc.hex_str(soft) == case.2
-        k.decrypt_ecb(mut block[..])?
-        assert std.enc.hex_str(block) == case.1
+        for path in aes_test_paths(k) {
+            let back: Vec<u8> = gcmt_hex(case.2)
+            aes_test_decrypt_ecb(path, k, mut back[..])?
+            assert std.enc.hex_str(back) == case.1
+        }
         k.wipe()
     }
 }
@@ -118,8 +139,11 @@ test "AES-ECB matches NIST SP 800-38A F.1.1, F.1.2, F.1.5 and F.1.6" {
         let soft: Vec<u8> = gcmt_hex(AES_TEST_PLAIN)
         aes_encrypt_blocks_sw(k.planes, k.rounds().to_u64(), mut soft[..])
         assert std.enc.hex_str(soft) == case.1
-        k.decrypt_ecb(mut data[..])?
-        assert std.enc.hex_str(data) == AES_TEST_PLAIN
+        for path in aes_test_paths(k) {
+            let back: Vec<u8> = gcmt_hex(case.1)
+            aes_test_decrypt_ecb(path, k, mut back[..])?
+            assert std.enc.hex_str(back) == AES_TEST_PLAIN
+        }
         k.wipe()
     }
 }
@@ -141,10 +165,13 @@ test "AES-CBC matches NIST SP 800-38A F.2.1, F.2.2, F.2.5 and F.2.6 and leaves t
         aes_cbc_encrypt_sw(k.planes, k.rounds().to_u64(), mut soft_iv, mut soft[..])
         assert std.enc.hex_str(soft) == case.1
         assert std.enc.hex_str(soft_iv) == last
-        let back_iv = aes_test_iv(AES_TEST_CBC_IV)
-        k.decrypt_cbc(mut back_iv, mut data[..])?
-        assert std.enc.hex_str(data) == AES_TEST_PLAIN
-        assert std.enc.hex_str(back_iv) == last
+        for path in aes_test_paths(k) {
+            let back: Vec<u8> = gcmt_hex(case.1)
+            let back_iv = aes_test_iv(AES_TEST_CBC_IV)
+            aes_test_decrypt_cbc(path, k, mut back_iv, mut back[..])?
+            assert std.enc.hex_str(back) == AES_TEST_PLAIN
+            assert std.enc.hex_str(back_iv) == last
+        }
         k.wipe()
     }
 }
@@ -352,6 +379,11 @@ priv fn check_ecb_batches(key: str, plain: [u8], sealed: [u8]) fails { AesError 
     for blocks in [1u64, 2, 15, 16, 17, 31, 32, 33] {
         let n: u64 = 16 * blocks
         let data = sealed[0..n].to_vec()
+        for path in aes_test_paths(k) {
+            let back = sealed[0..n].to_vec()
+            aes_test_decrypt_ecb(path, k, mut back[..])?
+            assert std.bytes.eq(back, plain[0..n])
+        }
         k.decrypt_ecb(mut data[..])?
         assert std.bytes.eq(data, plain[0..n])
         k.encrypt_ecb(mut data[..])?
@@ -360,9 +392,11 @@ priv fn check_ecb_batches(key: str, plain: [u8], sealed: [u8]) fails { AesError 
         aes_encrypt_blocks_sw(k.planes, k.rounds().to_u64(), mut soft[..])
         assert std.bytes.eq(soft, sealed[0..n])
         // The same blocks in other lanes: start the batch one block late.
-        let late = sealed[sealed.len - n..sealed.len].to_vec()
-        k.decrypt_ecb(mut late[..])?
-        assert std.bytes.eq(late, plain[plain.len - n..plain.len])
+        for path in aes_test_paths(k) {
+            let late = sealed[sealed.len - n..sealed.len].to_vec()
+            aes_test_decrypt_ecb(path, k, mut late[..])?
+            assert std.bytes.eq(late, plain[plain.len - n..plain.len])
+        }
     }
     k.wipe()
 }
@@ -497,11 +531,13 @@ priv fn check_cbc_bytes(key: str, plain: [u8], sealed: [u8]) fails { AesError } 
     let soft_iv = aes_test_iv(AES_TEST_CBC_IV)
     aes_cbc_encrypt_sw(k.planes, k.rounds().to_u64(), mut soft_iv, mut soft[..])
     assert std.bytes.eq(soft, sealed)
-    let back = sealed.to_vec()
-    let back_iv = aes_test_iv(AES_TEST_CBC_IV)
-    k.decrypt_cbc(mut back_iv, mut back[..])?
-    assert std.bytes.eq(back, plain)
-    assert std.bytes.eq(back_iv, sealed[sealed.len - 16..sealed.len])
+    for path in aes_test_paths(k) {
+        let back = sealed.to_vec()
+        let back_iv = aes_test_iv(AES_TEST_CBC_IV)
+        aes_test_decrypt_cbc(path, k, mut back_iv, mut back[..])?
+        assert std.bytes.eq(back, plain)
+        assert std.bytes.eq(back_iv, sealed[sealed.len - 16..sealed.len])
+    }
     k.wipe()
 }
 
@@ -550,6 +586,110 @@ test "AES-CBC over 4096 and 65552 bytes matches openssl and decrypts back" {
         k.decrypt_cbc(mut back_iv, mut data[..])?
         assert std.bytes.eq(data, plain)
         assert std.enc.hex_str(back_iv) == case.3
+        k.wipe()
+    }
+}
+
+/// Bit-sliced and hardware ECB decryption of `len` noise bytes under `k` agree, or the hardware
+/// path declines and leaves the data alone; the public call matches and encrypts back.
+priv fn check_ecb_decrypt_paths(k: AesKey, len: u64) fails { AesError } {
+    let rounds = k.rounds().to_u64()
+    let sealed = aes_test_noise(len, len + 3)
+    let soft = sealed.clone()
+    aes_decrypt_blocks_sw(k.planes, rounds, mut soft[..])
+    let hard = sealed.clone()
+    let ran = aes_decrypt_blocks_hw(k.rk[0..16 * (rounds + 1)], mut hard[..])
+    assert ran == k.has_hw()
+    if ran { assert std.bytes.eq(hard, soft) } else { assert std.bytes.eq(hard, sealed) }
+    let both = sealed.clone()
+    k.decrypt_ecb(mut both[..])?
+    assert std.bytes.eq(both, soft)
+    k.encrypt_ecb(mut both[..])?
+    assert std.bytes.eq(both, sealed)
+}
+
+/// [[check_ecb_decrypt_paths]] for CBC from the SP 800-38A IV, also comparing the IV each path
+/// hands on: the last ciphertext block, or the IV it was given when there is no data.
+priv fn check_cbc_decrypt_paths(k: AesKey, len: u64) fails { AesError } {
+    let rounds = k.rounds().to_u64()
+    let iv0 = aes_test_iv(AES_TEST_CBC_IV)
+    let sealed = aes_test_noise(len, len + 11)
+    let soft = sealed.clone()
+    let soft_iv = iv0
+    aes_cbc_decrypt_sw(k.planes, rounds, mut soft_iv, mut soft[..])
+    if len == 0 { assert std.bytes.eq(soft_iv, iv0) } else { assert std.bytes.eq(soft_iv, sealed[len - 16..len]) }
+    let hard = sealed.clone()
+    let hard_iv = iv0
+    let ran = aes_cbc_decrypt_hw(k.rk[0..16 * (rounds + 1)], mut hard_iv, mut hard[..])
+    assert ran == k.has_hw()
+    if ran {
+        assert std.bytes.eq(hard, soft)
+        assert std.bytes.eq(hard_iv, soft_iv)
+    } else {
+        assert std.bytes.eq(hard, sealed)
+        assert std.bytes.eq(hard_iv, iv0)
+    }
+    let both = sealed.clone()
+    let both_iv = iv0
+    k.decrypt_cbc(mut both_iv, mut both[..])?
+    assert std.bytes.eq(both, soft)
+    assert std.bytes.eq(both_iv, soft_iv)
+    let again_iv = iv0
+    k.encrypt_cbc(mut again_iv, mut both[..])?
+    assert std.bytes.eq(both, sealed)
+}
+
+test "hardware and bit-sliced AES-ECB decryption give the same bytes from 0 to 41 blocks, or hardware declines and changes nothing" {
+    // Every tail of the eight-block hardware loop and of the sixteen-block bit-sliced batch.
+    for key in [AES_TEST_KEY128, AES_TEST_KEY256] {
+        let k = AesKey.new(gcmt_hex(key))?
+        for blocks in 0..42 { check_ecb_decrypt_paths(k, 16 * blocks)? }
+        k.wipe()
+    }
+}
+
+test "hardware and bit-sliced AES-CBC decryption give the same bytes and iv from 0 to 41 blocks, or hardware declines and changes nothing" {
+    for key in [AES_TEST_KEY128, AES_TEST_KEY256] {
+        let k = AesKey.new(gcmt_hex(key))?
+        for blocks in 0..42 { check_cbc_decrypt_paths(k, 16 * blocks)? }
+        k.wipe()
+    }
+}
+
+test "hardware and bit-sliced AES-ECB and AES-CBC decryption agree around the 4 KiB stage and over 1 MiB" {
+    for key in [AES_TEST_KEY128, AES_TEST_KEY256] {
+        let k = AesKey.new(gcmt_hex(key))?
+        for len in [4080u64, 4096, 4112, 8192, 65552, 1048576] {
+            check_ecb_decrypt_paths(k, len)?
+            check_cbc_decrypt_paths(k, len)?
+        }
+        k.wipe()
+    }
+}
+
+test "AES-CBC decryption cut in two at every block boundary equals one call on every path" {
+    // 41 blocks cross the 256-byte stage and the sixteen-block batch; 258 cross the 4 KiB stage.
+    for key in [AES_TEST_KEY128, AES_TEST_KEY256] {
+        let k = AesKey.new(gcmt_hex(key))?
+        let iv0 = aes_test_iv(AES_TEST_CBC_IV)
+        for blocks in [41u64, 258] {
+            let len: u64 = 16 * blocks
+            let sealed = aes_test_noise(len, blocks)
+            let whole = sealed.clone()
+            let whole_iv = iv0
+            aes_cbc_decrypt_sw(k.planes, k.rounds().to_u64(), mut whole_iv, mut whole[..])
+            for path in aes_test_paths(k) {
+                for cut in 0..blocks + 1 {
+                    let at: u64 = 16 * cut
+                    let parts = sealed.clone()
+                    let iv = iv0
+                    aes_test_decrypt_cbc(path, k, mut iv, mut parts[0..at])?
+                    aes_test_decrypt_cbc(path, k, mut iv, mut parts[at..len])?
+                    assert std.bytes.eq(parts, whole)
+                    assert std.bytes.eq(iv, whole_iv)
+                }
+            }
+        }
         k.wipe()
     }
 }

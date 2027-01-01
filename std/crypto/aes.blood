@@ -20,11 +20,12 @@
 /// [[AesKey.decrypt_ecb]] are the block primitive over `n * 16` bytes, [[AesKey.encrypt_cbc]] /
 /// [[AesKey.decrypt_cbc]] chain through a caller-held IV, and [[AesCtr]] is a resumable
 /// counter-mode keystream. On targets with AES instructions (AES-NI, ARMv8 AES)
-/// `try_crypto_aes_ctr_xor` runs CTR and every block encryption; without them (and always in the
-/// BIR VM) the bit-sliced core does: sixteen blocks per pass for CTR and ECB, one block per pass
-/// for CBC encryption, whose chaining makes each block wait for the one before. Block decryption
-/// (ECB and CBC decrypt) always runs on the bit-sliced core. Stack copies of keystream, plaintext and
-/// intermediate blocks are wiped with `std.mem.volatile_zero` before each function returns.
+/// `try_crypto_aes_ctr_xor` runs CTR and every block encryption and `try_crypto_aes_ecb_decrypt`
+/// runs every block decryption (ECB and CBC decrypt); without them (and always in the BIR VM) the
+/// bit-sliced core does: sixteen blocks per pass for CTR, ECB and CBC decryption, one block per
+/// pass for CBC encryption, whose chaining makes each block wait for the one before. Stack copies
+/// of keystream, plaintext, ciphertext and intermediate blocks are wiped with
+/// `std.mem.volatile_zero` before each function returns.
 ///
 /// Tests: `aes_tests.blood` (raw modes), `aes_gcm_tests.blood` (the core through AES-GCM).
 ///
@@ -32,10 +33,11 @@
 /// the `aes*_key_init`, `aes*_ecb_*`, `aes*_cbc_*` and `aes*_ctr_xor` targets) covers the bit-sliced
 /// path on baseline x86-64 for fixed lengths, and checks timing only, not erasure. `ctgrind`
 /// (`tools/ctgrind`, suite `aes_raw_modes`) runs key setup, wiping and all three modes under
-/// Valgrind with the key marked secret: block decryption and key setup on the bit-sliced core,
-/// encryption and CTR on AES-NI when the CPU has it. Wycheproof (`tools/wycheproof`) supplies
-/// CBC, key-wrap and AES-GCM vectors. No tool checks the timing of the ARMv8 AES path, of 256-bit
-/// VAES, or of bit-sliced encryption and CTR compiled for AVX2.
+/// Valgrind with the key marked secret: key setup on the bit-sliced core, the rest on AES-NI
+/// when the CPU has it. Its one recorded run predates hardware block decryption, so decryption ran
+/// on the bit-sliced core there. Wycheproof (`tools/wycheproof`) supplies CBC, key-wrap and
+/// AES-GCM vectors. No tool has checked the timing of hardware block decryption, of the ARMv8 AES
+/// path, of 256-bit VAES, or of bit-sliced encryption and CTR compiled for AVX2.
 namespace std.crypto;
 
 /// AES-128 key length in bytes (FIPS 197 §5).
@@ -541,9 +543,9 @@ pub enum AesError {
     PartialBlock,
 }
 
-/// Bytes of caller data staged per hardware AES-CTR call for spans up to this long, so a short
-/// call clears and wipes only a small stack buffer.
-priv const AES_CTR_SHORT_LEN: u64 = 256
+/// Bytes of caller data staged per hardware AES-CTR or block-decryption call for spans up to
+/// this long, so a short call clears and wipes only a small stack buffer.
+priv const AES_HW_SHORT_LEN: u64 = 256
 
 /// One expanded AES-128 or AES-256 key: the compact FIPS 197 round keys for the hardware path and
 /// their sixteen-block bit planes for the bit-sliced path (about 4 KiB, zero heap allocations).
@@ -596,11 +598,13 @@ pub fn AesKey.is_wiped(k: AesKey) -> bool {
 @inline
 pub fn AesKey.rounds(k: AesKey) -> u8 { k.rounds }
 
-/// Whether this target runs AES for `k` in hardware, which decides the speed of
-/// [[AesCtr.xor]], [[AesKey.encrypt_ecb]] and [[AesKey.encrypt_cbc]] (block decryption is always
-/// bit-sliced). Dispatch is invariant for a given process and target.
+/// Whether this target runs AES for `k` in hardware, in both directions: it decides the speed of
+/// [[AesCtr.xor]], [[AesKey.encrypt_ecb]], [[AesKey.encrypt_cbc]], [[AesKey.decrypt_ecb]] and
+/// [[AesKey.decrypt_cbc]]. `true` only when the encrypting and the decrypting hardware paths both
+/// run (they share one CPU probe). Dispatch is invariant for a given process and target.
 pub fn AesKey.has_hw(k: AesKey) -> bool requires k.rounds == 10u8 || k.rounds == 14u8 {
-    aes_hw_ready(k.rk[0..16 * (k.rounds.to_u64() + 1)])
+    let rk = k.rk[0..16 * (k.rounds.to_u64() + 1)]
+    aes_hw_ready(rk) && aes_dec_hw_ready(rk)
 }
 
 impl Wipe for AesKey {
@@ -627,6 +631,29 @@ priv fn aes_hw_ready(rk: [u8]) -> bool {
     let zero: [u8; 16] = [0; 16]
     let none: [u8; 1] = [0]
     gcm_hw_ctr(mut none, rk, zero, b"")
+}
+
+priv fn aes_ecb_decrypt_raw(mut dst: [u8], rk: [u8], src: [u8]) -> bool = @intrinsic("try_crypto_aes_ecb_decrypt");
+
+/// Hardware AES block decryption: writes the FIPS 197 `InvCipher` of each of the `src.len / 16`
+/// whole blocks of `src` to the same offset of `dst` and answers `true`; a trailing partial block
+/// is neither read nor written. `rk` is the compact FIPS 197 byte-order encryption schedule from
+/// `aes_expand_rk` cut to `16 * (rounds + 1)` bytes (176, 208, or 240), the same one
+/// [[gcm_hw_ctr]] takes; the decryption round keys are derived from it inside each call and wiped
+/// there. Answers `false` without writing `dst` when the target has no AES instructions (and
+/// always in the BIR VM). Traps unless `rk.len` is 176, 208, or 240 and `dst.len >= src.len`.
+/// Wrapped so callers can pass stack arrays through array-to-slice coercion.
+@inline
+priv fn aes_hw_decrypt(mut dst: [u8], rk: [u8], src: [u8]) -> bool {
+    aes_ecb_decrypt_raw(mut dst, rk, src)
+}
+
+/// Whether `try_crypto_aes_ecb_decrypt` runs in hardware for the compact schedule `rk`, asked
+/// with an empty source so nothing is written.
+@inline
+priv fn aes_dec_hw_ready(rk: [u8]) -> bool {
+    let none: [u8; 1] = [0]
+    aes_hw_decrypt(mut none, rk, b"")
 }
 
 /// XORs `ks` into `data` in place.
@@ -699,6 +726,46 @@ priv fn aes_decrypt_blocks_sw(planes: [u8; 3840], rounds: u64, mut data: [u8])
     std.mem.volatile_zero(mut batch)
 }
 
+/// Hardware ECB decryption of the whole blocks of `data` in place. `try_crypto_aes_ecb_decrypt`
+/// needs a source apart from its destination, so the ciphertext passes through `stage`,
+/// `stage.len` bytes at a time; the part of `stage` that was used is wiped before return. The
+/// caller has already seen [[aes_dec_hw_ready]] answer `true`.
+@inline
+priv fn aes_decrypt_blocks_staged(rk: [u8], mut data: [u8], mut stage: [u8])
+    requires data.len & 15 == 0 && stage.len >= 16 && stage.len & 15 == 0 {
+    let at: u64 = 0
+    while at < data.len {
+        let n = std.num.min<u64>(stage.len, data.len - at)
+        let _ = std.slice.copy_bytes(mut stage[0..n], data[at..at + n])
+        let _ = aes_hw_decrypt(mut data[at..at + n], rk, stage[0..n])
+        at += n
+    }
+    let spent = std.num.min<u64>(stage.len, data.len)
+    std.mem.volatile_zero(mut stage[0..spent])
+}
+
+/// [[aes_decrypt_blocks_staged]] through a 4 KiB stage, kept out of line so shorter calls never
+/// clear it.
+@inline(never)
+priv fn aes_decrypt_blocks_bulk(rk: [u8], mut data: [u8]) requires data.len & 15 == 0 {
+    let stage: [u8; 4096] = [0; 4096]
+    aes_decrypt_blocks_staged(rk, mut data, mut stage)
+}
+
+/// Hardware ECB decryption of the whole blocks of `data` in place, staged through a stack buffer
+/// sized to the call. Answers `false` with `data` untouched when the target has no AES
+/// instructions.
+priv fn aes_decrypt_blocks_hw(rk: [u8], mut data: [u8]) -> bool requires data.len & 15 == 0 {
+    if !aes_dec_hw_ready(rk) { return false }
+    if data.len > AES_HW_SHORT_LEN {
+        aes_decrypt_blocks_bulk(rk, mut data)
+        return true
+    }
+    let stage: [u8; 256] = [0; 256]
+    aes_decrypt_blocks_staged(rk, mut data, mut stage)
+    true
+}
+
 /// ECB encryption (SP 800-38A §6.1) of `data` in place: every 16-byte block is encrypted on its
 /// own (FIPS 197 `Cipher`), so one block is just `data.len == 16`. Fails
 /// [[AesError.PartialBlock]] with `data` untouched unless `data.len` is a multiple of 16; an
@@ -712,12 +779,14 @@ pub fn AesKey.encrypt_ecb(k: AesKey, mut data: [u8]) fails { AesError } requires
 }
 
 /// ECB decryption (SP 800-38A §6.1) of `data` in place: every 16-byte block is decrypted on its
-/// own (FIPS 197 `InvCipher`), sixteen blocks per bit-sliced pass. Fails
-/// [[AesError.PartialBlock]] with `data` untouched unless `data.len` is a multiple of 16; an
-/// empty `data` is a no-op.
+/// own (FIPS 197 `InvCipher`), with AES instructions where the target has them and sixteen blocks
+/// per bit-sliced pass where it does not. Fails [[AesError.PartialBlock]] with `data` untouched
+/// unless `data.len` is a multiple of 16; an empty `data` is a no-op.
 pub fn AesKey.decrypt_ecb(k: AesKey, mut data: [u8]) fails { AesError } requires k.rounds == 10u8 || k.rounds == 14u8 {
     if data.len & 15 != 0 { fail AesError.PartialBlock }
-    aes_decrypt_blocks_sw(k.planes, k.rounds.to_u64(), mut data)
+    let rounds = k.rounds.to_u64()
+    if aes_decrypt_blocks_hw(k.rk[0..16 * (rounds + 1)], mut data) { return }
+    aes_decrypt_blocks_sw(k.planes, rounds, mut data)
 }
 
 /// Hardware CBC encryption of the whole blocks of `data` in place, one chained block per
@@ -771,15 +840,55 @@ pub fn AesKey.encrypt_cbc(k: AesKey, mut iv: [u8; 16], mut data: [u8]) fails { A
     aes_cbc_encrypt_sw(k.planes, rounds, mut iv, mut data)
 }
 
-/// CBC decryption (SP 800-38A §6.2) of `data` in place: `P_i = D_K(C_i) ^ C_(i-1)` with
-/// `C_0 = iv`, sixteen blocks per bit-sliced pass. On return `iv` holds the last ciphertext
-/// block, so a following call continues the same chain and decrypting a message in pieces equals
-/// decrypting it at once. Fails [[AesError.PartialBlock]] with `data` and `iv` untouched unless
-/// `data.len` is a multiple of 16; an empty `data` is a no-op. Removing padding is the caller's.
-pub fn AesKey.decrypt_cbc(k: AesKey, mut iv: [u8; 16], mut data: [u8]) fails { AesError }
-    requires k.rounds == 10u8 || k.rounds == 14u8 {
-    if data.len & 15 != 0 { fail AesError.PartialBlock }
-    let rounds = k.rounds.to_u64()
+/// Hardware CBC decryption of the whole blocks of `data` in place, leaving the last ciphertext
+/// block in `iv`. Each chunk of ciphertext is copied to `stage`, decrypted from there into `data`
+/// by `try_crypto_aes_ecb_decrypt` (which needs a source apart from its destination), and then
+/// XORed with the ciphertext one block back: `iv` for the first block, the copy in `stage` for
+/// the rest. The part of `stage` that was used is wiped before return. The caller has already
+/// seen [[aes_dec_hw_ready]] answer `true`.
+@inline
+priv fn aes_cbc_decrypt_staged(rk: [u8], mut iv: [u8; 16], mut data: [u8], mut stage: [u8])
+    requires data.len & 15 == 0 && stage.len >= 16 && stage.len & 15 == 0 {
+    let at: u64 = 0
+    while at < data.len {
+        let n = std.num.min<u64>(stage.len, data.len - at)
+        let _ = std.slice.copy_bytes(mut stage[0..n], data[at..at + n])
+        let _ = aes_hw_decrypt(mut data[at..at + n], rk, stage[0..n])
+        aes_xor_in_place(mut data[at..at + 16], iv)
+        if n > 16 { aes_xor_in_place(mut data[at + 16..at + n], stage[0..n - 16]) }
+        let _ = std.slice.copy_bytes(mut iv, stage[n - 16..n])
+        at += n
+    }
+    let spent = std.num.min<u64>(stage.len, data.len)
+    std.mem.volatile_zero(mut stage[0..spent])
+}
+
+/// [[aes_cbc_decrypt_staged]] through a 4 KiB stage, kept out of line so shorter calls never
+/// clear it.
+@inline(never)
+priv fn aes_cbc_decrypt_bulk(rk: [u8], mut iv: [u8; 16], mut data: [u8]) requires data.len & 15 == 0 {
+    let stage: [u8; 4096] = [0; 4096]
+    aes_cbc_decrypt_staged(rk, mut iv, mut data, mut stage)
+}
+
+/// Hardware CBC decryption of the whole blocks of `data` in place, staged through a stack buffer
+/// sized to the call. Answers `false` with `data` and `iv` untouched when the target has no AES
+/// instructions.
+priv fn aes_cbc_decrypt_hw(rk: [u8], mut iv: [u8; 16], mut data: [u8]) -> bool requires data.len & 15 == 0 {
+    if !aes_dec_hw_ready(rk) { return false }
+    if data.len > AES_HW_SHORT_LEN {
+        aes_cbc_decrypt_bulk(rk, mut iv, mut data)
+        return true
+    }
+    let stage: [u8; 256] = [0; 256]
+    aes_cbc_decrypt_staged(rk, mut iv, mut data, mut stage)
+    true
+}
+
+/// Bit-sliced CBC decryption of the whole blocks of `data` in place, sixteen blocks per pass,
+/// leaving the last ciphertext block in `iv`.
+priv fn aes_cbc_decrypt_sw(planes: [u8; 3840], rounds: u64, mut iv: [u8; 16], mut data: [u8])
+    requires (rounds == 10 || rounds == 14) && data.len & 15 == 0 {
     let batch: [u8; 256] = [0; 256]
     let last: [u8; 16] = [0; 16]
     let at: u64 = 0
@@ -787,7 +896,7 @@ pub fn AesKey.decrypt_cbc(k: AesKey, mut iv: [u8; 16], mut data: [u8]) fails { A
         let n = std.num.min<u64>(256, data.len - at)
         let _ = std.slice.copy_bytes(mut batch, data[at..at + n])
         let _ = std.slice.copy_bytes(mut last, data[at + n - 16..at + n])
-        aes_decrypt(k.planes, rounds, mut batch)
+        aes_decrypt(planes, rounds, mut batch)
         aes_xor_in_place(mut batch[0..16], iv)
         if n > 16 { aes_xor_in_place(mut batch[16..n], data[at..at + n - 16]) }
         let _ = std.slice.copy_bytes(mut data[at..at + n], batch[0..n])
@@ -795,6 +904,20 @@ pub fn AesKey.decrypt_cbc(k: AesKey, mut iv: [u8; 16], mut data: [u8]) fails { A
         at += n
     }
     std.mem.volatile_zero(mut batch)
+}
+
+/// CBC decryption (SP 800-38A §6.2) of `data` in place: `P_i = D_K(C_i) ^ C_(i-1)` with
+/// `C_0 = iv`, with AES instructions where the target has them and sixteen blocks per bit-sliced
+/// pass where it does not. On return `iv` holds the last ciphertext block, so a following call
+/// continues the same chain and decrypting a message in pieces equals decrypting it at once.
+/// Fails [[AesError.PartialBlock]] with `data` and `iv` untouched unless `data.len` is a multiple
+/// of 16; an empty `data` is a no-op. Removing padding is the caller's.
+pub fn AesKey.decrypt_cbc(k: AesKey, mut iv: [u8; 16], mut data: [u8]) fails { AesError }
+    requires k.rounds == 10u8 || k.rounds == 14u8 {
+    if data.len & 15 != 0 { fail AesError.PartialBlock }
+    let rounds = k.rounds.to_u64()
+    if aes_cbc_decrypt_hw(k.rk[0..16 * (rounds + 1)], mut iv, mut data) { return }
+    aes_cbc_decrypt_sw(k.planes, rounds, mut iv, mut data)
 }
 
 /// A resumable AES-CTR keystream position (SP 800-38A §6.5 with the §B.1 standard incrementing
@@ -880,7 +1003,7 @@ priv fn aes_ctr_xor_hw(rk: [u8], mut c: AesCtr, mut data: [u8]) -> bool {
         aes_ctr_advance(mut c, at)
     }
     if at == data.len { return true }
-    if data.len - at > AES_CTR_SHORT_LEN {
+    if data.len - at > AES_HW_SHORT_LEN {
         aes_ctr_xor_bulk(rk, mut c, mut data[at..])
         return true
     }

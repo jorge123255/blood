@@ -48,20 +48,23 @@ unaudited too.
     CTR counter block public, and the length fixed (32 bytes, 33 for CTR). It checks timing only,
     not that `AesKey.wipe` erases the key.
   - **`ctgrind`** suite `aes_raw_modes` covers the same operations plus `wipe` and `is_wiped`, up
-    to 4,113 bytes. Decryption and key setup always run the bit-sliced core. Encryption and CTR
-    run the AES instructions when the CPU has them, and on such a CPU their bit-sliced path is
-    not in the `ctgrind` run.
+    to 4,113 bytes. Key setup always runs the bit-sliced core. Encryption, CTR and block
+    decryption run the AES instructions when the CPU has them, and on such a CPU their bit-sliced
+    path is not in the `ctgrind` run.
   - **Wycheproof** covers CBC (`aes_cbc_pkcs5`, `a128cbc_hs256`, `a256cbc_hs512`), single blocks
     in both directions (`aes_wrap`), and `AesCtr` against the AES-GCM vectors that have a 96-bit
     IV. Padding, the RFC 7518 layout around HMAC and the RFC 3394 key wrap are test code in the
     tool, not `std`. The pinned vectors have no plain ECB or CTR file, and AES-192 cases are
     skipped.
-  - **Not checked for timing by any tool:** the ARMv8 AES path, 256-bit VAES, and bit-sliced
-    encryption and CTR compiled for AVX2. AES-NI is checked only by `ctgrind`.
+  - **Not checked for timing by any tool:** hardware block decryption
+    (`try_crypto_aes_ecb_decrypt`, on AES-NI and on ARMv8 AES), the ARMv8 AES path as a whole,
+    256-bit VAES, and bit-sliced encryption and CTR compiled for AVX2. AES-NI encryption and CTR
+    are checked only by `ctgrind`.
   - **Run so far:** once on a Linux `x86-64` machine with AES-NI and AVX2, where all three
     passed; BINSEC ran from the pinned image's files without Docker. Bit-sliced encryption and CTR
     also passed `ctgrind` there in a harness built by hand for SSE2 without the AES helper. They
-    had not run in CI at that point.
+    had not run in CI at that point. That run predates hardware block decryption: decryption ran
+    on the bit-sliced core in all three tools.
   They also have unit tests with the FIPS 197 and SP 800-38A vectors and with ciphertexts from
   OpenSSL.
 - **Erasing secrets** has limits. Runtime traps skip `defer`, so a wipe in a `defer` does not run
