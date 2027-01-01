@@ -68,7 +68,7 @@ or release archives.
     31. `tls_hkdf_thresholds_and_ct_ops` (`tls.hkdf_extract`/`hkdf_expand` 3h+1 B and `derive_secret` across SHA-256/384/512, `tls.KeySchedule` early/handshake/master for SHA-256/384, `tls.HalfConn.seal` + `rekey` across 0..=960 B AEAD framing thresholds, `Secret.{init_with,with_bytes,wipe_with,sip_hash*}`, `ct_{carry,add_carry,borrow,add_wide,copy_if}`, raw `x25519` and `x25519_public`)
     32. `tls_sha_hmac_hkdf_boundaries` (`tls.hkdf_expand_label` at exact `info_len = 128` inline vs `129` cold, `tls.hmac_into` and streaming `tls.Hmac` at exact block-size and block-size+1 keys plus empty message, `tls.hkdf_extract` over-block-size salt, `tls.hkdf_expand` 1 B and empty-info, `tls.hash_into` 56/112 B and 64/128 B, and `tls.Sha2` cross-block `fork`)
     33. `aead_hoisted_and_rekey_boundaries` (`AesGcmHoisted.seal_spans` for AES-128 and AES-256 across powers 1/4/8 and 0..=256 B edges, `chacha20_poly1305_seal_spans` 1..=129 B empty-middle + 1-byte suffix, `tls.HalfConn` 3 consecutive rekeys across all three suites, and direct `tls.AeadKey.new`/`seal`/`zeroize` with `tls.internal.disarm_aead_key` at 0 and 128 B)
-    34. `aes_raw_modes` (`std.crypto.AesKey` `new`/`rounds`/`has_hw`/`is_wiped`/`wipe` + `Secret.from_mut`/`wipe`, `encrypt_ecb`/`decrypt_ecb` and `encrypt_cbc`/`decrypt_cbc` for AES-128 and AES-256 across 16/32/256/272/528 B plus CBC chained over two calls, `AesCtr.xor` across 0..=4,113 B, split calls, and counter blocks that wrap at 32 and 128 bits; the key is poisoned in every call, encryption also poisons the plaintext and the CBC IV, decryption runs on the still-poisoned ciphertext with a poisoned CBC IV, the CTR counter block is public; SP 800-38A F.1, F.2 and F.5 vectors in both directions). Decryption is always the bit-sliced core. `encrypt_ecb`, `encrypt_cbc` and `AesCtr.xor` use the AES instructions when the CPU Valgrind presents has them, and the suite prints which one ran; see the scope note below
+    34. `aes_raw_modes` (`std.crypto.AesKey` `new`/`rounds`/`has_hw`/`is_wiped`/`wipe` + `Secret.from_mut`/`wipe`, `encrypt_ecb`/`decrypt_ecb` and `encrypt_cbc`/`decrypt_cbc` for AES-128 and AES-256 across 16/32/256/272/528 B plus CBC chained over two calls, `AesCtr.xor` across 0..=4,113 B, split calls, and counter blocks that wrap at 32 and 128 bits; the key is poisoned in every call, encryption also poisons the plaintext and the CBC IV, decryption runs on the still-poisoned ciphertext with a poisoned CBC IV, the CTR counter block is public; SP 800-38A F.1, F.2 and F.5 vectors in both directions). Key setup is always the bit-sliced core. ECB and CBC in both directions and `AesCtr.xor` use the AES instructions when the CPU Valgrind presents has them, and the suite prints which one ran; see the scope note below
   - **2 negative controls:** `--self-test-leak` (branch taint) and `--self-test-mem-leak` (address taint).
   - **4 tracked known-issue / declassification audit modes (`--include-known-leaks`):**
     `--known-tls-ec-mul`, `--known-tls-ecdsa-sign`, `--known-tls-rsa-pss`, and
@@ -147,15 +147,17 @@ manifest's compiler flags (no ARM64 sysroot or linker required), disassembles ev
   the newly built compiler.
 - **Raw AES modes (`aes_raw_modes`) and the hardware path:** the harness cannot choose between
   the AES instructions and the bit-sliced core. `std.crypto` asks the CPU at run time, and
-  `--cpu` takes a CPU name, not a feature switch. Decryption (`decrypt_ecb`, `decrypt_cbc`) and
-  the key schedule always run the bit-sliced core, so every run checks those. `encrypt_ecb`,
-  `encrypt_cbc` and `AesCtr.xor` run the AES instructions on a CPU that has AES-NI, under both
-  `--cpu x86-64-v3` and `--cpu generic`; the suite prints which path ran in
-  `harness-all.out.log`. On such a CPU their bit-sliced path is not run. It passed once by hand (34
-  suites, 0 Memcheck errors) on a harness built with `BLOOD_CPU=-mno-aes`, which drops the AES
-  helper and compiles for baseline SSE2, and which `--cpu` rejects. Bit-sliced encryption and CTR
-  compiled for AVX2 have no `ctgrind` run at all. `tools/binsec` checks the bit-sliced path of
-  all six operations on baseline `x86-64` for fixed lengths.
+  `--cpu` takes a CPU name, not a feature switch. The key schedule always runs the bit-sliced
+  core, so every run checks it. `encrypt_ecb`, `decrypt_ecb`, `encrypt_cbc`, `decrypt_cbc` and
+  `AesCtr.xor` run the AES instructions on a CPU that has AES-NI, under both `--cpu x86-64-v3`
+  and `--cpu generic`; the suite prints which path ran in `harness-all.out.log`. On such a CPU
+  their bit-sliced path is not run. Both paths passed by hand (34 suites, 0 Memcheck errors) on
+  one AES-NI machine after block decryption moved to the AES instructions: the normal
+  `--cpu x86-64-v3` run, and a harness built with `BLOOD_CPU=-mno-aes`, which drops the AES
+  helpers and compiles for baseline SSE2, and which `--cpu` rejects. The bit-sliced modes
+  compiled for AVX2 have no `ctgrind` run at all, and the ARMv8 AES path has none either (the
+  harness runs on `x86-64` only). `tools/binsec` checks the bit-sliced path of all six
+  operations on baseline `x86-64` for fixed lengths.
 - **Single-bit declassification & pre-existing `pkg/tls` findings:** `aes_gcm_open`,
   `chacha20_poly1305_open`, and `x25519_shared`/`x25519_shared_into` intentionally branch once on
   `ct_eq` (tag validity) or `ct_is_zero_u64` (low-order point). Without production declassification

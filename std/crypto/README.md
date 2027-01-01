@@ -50,21 +50,21 @@ unaudited too.
   - **`ctgrind`** suite `aes_raw_modes` covers the same operations plus `wipe` and `is_wiped`, up
     to 4,113 bytes. Key setup always runs the bit-sliced core. Encryption, CTR and block
     decryption run the AES instructions when the CPU has them, and on such a CPU their bit-sliced
-    path is not in the `ctgrind` run.
+    path is not in the `ctgrind` run; a harness built with `BLOOD_CPU=-mno-aes` runs it instead.
   - **Wycheproof** covers CBC (`aes_cbc_pkcs5`, `a128cbc_hs256`, `a256cbc_hs512`), single blocks
     in both directions (`aes_wrap`), and `AesCtr` against the AES-GCM vectors that have a 96-bit
     IV. Padding, the RFC 7518 layout around HMAC and the RFC 3394 key wrap are test code in the
     tool, not `std`. The pinned vectors have no plain ECB or CTR file, and AES-192 cases are
     skipped.
-  - **Not checked for timing by any tool:** hardware block decryption
-    (`try_crypto_aes_ecb_decrypt`, on AES-NI and on ARMv8 AES), the ARMv8 AES path as a whole,
-    256-bit VAES, and bit-sliced encryption and CTR compiled for AVX2. AES-NI encryption and CTR
-    are checked only by `ctgrind`.
-  - **Run so far:** once on a Linux `x86-64` machine with AES-NI and AVX2, where all three
-    passed; BINSEC ran from the pinned image's files without Docker. Bit-sliced encryption and CTR
-    also passed `ctgrind` there in a harness built by hand for SSE2 without the AES helper. They
-    had not run in CI at that point. That run predates hardware block decryption: decryption ran
-    on the bit-sliced core in all three tools.
+  - **Not checked for timing by any tool:** the ARMv8 AES path in every mode (encryption, CTR
+    and `try_crypto_aes_ecb_decrypt`), 256-bit VAES, and the bit-sliced modes compiled for AVX2.
+    The AES-NI paths, block decryption included, are checked only by `ctgrind`.
+  - **Run so far:** by hand on one Linux `x86-64` machine with AES-NI and AVX2, with block
+    decryption on the AES instructions; not in CI. All three passed. `ctgrind` passed twice: the
+    normal run, where ECB and CBC in both directions and CTR ran on AES-NI, and a harness built
+    for SSE2 with `BLOOD_CPU=-mno-aes`, where they ran on the bit-sliced core. BINSEC ran from
+    the pinned image's files without Docker and latches the CPU probe to the software path.
+    Wycheproof decrypted its CBC and key-wrap vectors on AES-NI.
   They also have unit tests with the FIPS 197 and SP 800-38A vectors and with ciphertexts from
   OpenSSL.
 - **Erasing secrets** has limits. Runtime traps skip `defer`, so a wipe in a `defer` does not run

@@ -9,9 +9,9 @@
 /// modes carry no tag, so nothing on the decrypt side is declassified. The CTR counter block stays
 /// public, because its value decides where a call splits at a counter carry.
 ///
-/// Paths. Block decryption is always the bit-sliced core. Block encryption and CTR take the AES
-/// instructions when the CPU Valgrind presents has them and the bit-sliced core otherwise; the
-/// suite prints which one ran and cannot choose.
+/// Paths. Key expansion is always the bit-sliced core. Block encryption, block decryption and CTR
+/// take the AES instructions when the CPU Valgrind presents has them and the bit-sliced core
+/// otherwise; the suite prints which one ran and cannot choose.
 namespace ctgrind_harness;
 
 /// NIST SP 800-38A appendix F AES-128 key.
@@ -122,9 +122,12 @@ priv fn aes_raw_kat(kat: AesRawKat) needs { CtgrindSys } fails { std.crypto.AesE
     ks.wipe()
 }
 
-/// ECB and CBC over 1, 2, 16, 17 and 33 blocks: one bit-sliced pass, a full pass plus a tail, and
-/// two full passes plus a tail. The poisoned run must equal the public run, and decrypting the
-/// still-poisoned ciphertext must give the plaintext back. CBC is also run in two chained calls.
+/// ECB and CBC over 1, 2, 16, 17 and 33 blocks. On the bit-sliced core that is one pass, a full
+/// pass plus a tail, and two full passes plus a tail. On the AES instructions it is single blocks,
+/// whole groups of eight, groups of eight plus a single block, and both stack stages of block
+/// decryption (up to 256 bytes, and longer). The poisoned run must equal the public run, and
+/// decrypting the still-poisoned ciphertext must give the plaintext back. CBC is also run in two
+/// chained calls.
 priv fn aes_raw_blocks(ks: std.crypto.AesKey, kp: std.crypto.AesKey, plain: [u8; 4113]) needs { CtgrindSys } fails { std.crypto.AesError } {
     let scratch: [u8; 4113] = [0; 4113]
     let iv_pub = aes_raw_block(AES_RAW_CBC_IV)
@@ -246,9 +249,9 @@ priv fn check_aes_raw_modes() needs { CtgrindSys, std.sys.Stdio } fails { std.cr
         kp.wipe()
     }
     if hw {
-        say("aes_raw_modes: encrypt_ecb, encrypt_cbc and AesCtr.xor ran on the AES instructions\n")
+        say("aes_raw_modes: ECB, CBC and AesCtr.xor ran on the AES instructions\n")
     } else {
-        say("aes_raw_modes: encrypt_ecb, encrypt_cbc and AesCtr.xor ran on the bit-sliced core\n")
+        say("aes_raw_modes: ECB, CBC and AesCtr.xor ran on the bit-sliced core\n")
     }
     say("ok aes_raw_modes\n")
 }
