@@ -19,6 +19,10 @@ unaudited too.
 - **`pbkdf2_hmac_sha1`** (`pbkdf2_hmac_sha1_into`) is legacy/migration-only for older formats and
   existing hashes. Prefer `argon2id` for new passwords, or `pbkdf2_hmac_sha256` when PBKDF2 is
   required.
+- **Raw AES modes** (`AesKey.encrypt_ecb` / `decrypt_ecb`, `AesKey.encrypt_cbc` / `decrypt_cbc`,
+  `AesCtr`) encrypt without authenticating: anyone can change the ciphertext unnoticed, and ECB
+  shows which blocks repeat. They exist for formats that fix the mode (CENC and HLS media, older
+  file formats). Use `AesGcmKey` or `chacha20_poly1305_seal` for anything new.
 - **`std.rand.Rng`** is a seeded, predictable generator. Take keys and other secrets from
   `std.sys.Random`, and follow each algorithm's own rules for nonces.
 
@@ -37,6 +41,10 @@ unaudited too.
   `scrypt`, `scrypt_into`) are in none of BINSEC/Rel, `ctgrind`, or Wycheproof CI checks yet. They
   have unit tests with RFC/standard vectors (RFC 6070, RFC 7914), and `scrypt` uses
   password-dependent `ROMix` memory indexing.
+- **Raw AES block, CBC and CTR** (`AesKey`, `AesCtr`) are in none of BINSEC/Rel, `ctgrind`, or
+  Wycheproof CI checks yet. They have unit tests with the FIPS 197 and SP 800-38A vectors and
+  with ciphertexts from OpenSSL. Decryption runs the bit-sliced core (no S-box tables, no
+  secret-dependent branches or indexes by construction), but no tool has checked that yet.
 - **Erasing secrets** has limits. Runtime traps skip `defer`, so a wipe in a `defer` does not run
   after a trap. Copies can also remain in registers, spill slots or a caller's stack.
 - **`--dev` builds:** never use real secrets. The direct `--dev` backends compile `black_box` to a

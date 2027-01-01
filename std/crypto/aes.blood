@@ -1,16 +1,31 @@
 /// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
 /// APIs will change.
 ///
-/// FIPS 197 AES-128 and AES-256 encryption in constant-time bit planes (package-internal core
-/// backing `aes_gcm.blood`).
+/// FIPS 197 AES-128 and AES-256 in constant-time bit planes: the package-internal core backing
+/// `aes_gcm.blood`, and on top of it the raw NIST SP 800-38A confidentiality modes ECB, CBC and
+/// CTR, all in place and with zero heap allocations.
 ///
-/// Pure Blood, zero heap allocations. Each byte lane holds one bit from eight independent blocks,
-/// so eight 32-byte SIMD vectors cover sixteen blocks simultaneously using the Boyar-Peralta
-/// depth-16 S-box circuit (IACR 2011/332). The only shuffles use fixed row or column permutations;
-/// there are no S-box memory lookups, including in the key schedule (no T-tables). Temporary byte
-/// buffers are cleared with `std.mem.volatile_zero` and SIMD bit-plane arrays are cleared via
-/// opaque stores with read-backs; clearing CPU registers, LLVM backend spill slots, and
-/// unoptimized (`--dev` / `-O0`) copy temporaries is best-effort.
+/// The core. Pure Blood. Each byte lane holds one bit from eight independent blocks, so eight
+/// 32-byte SIMD vectors cover sixteen blocks simultaneously using the Boyar-Peralta depth-16 S-box
+/// circuit (IACR 2011/332). The only shuffles use fixed row or column permutations; there are no
+/// S-box memory lookups, including in the key schedule (no T-tables). Decryption reuses the same
+/// S-box circuit and the same round-key planes (see `aes_decrypt`). Temporary byte buffers are
+/// cleared with `std.mem.volatile_zero` and SIMD bit-plane arrays are cleared via opaque stores
+/// with read-backs; clearing CPU registers, LLVM backend spill slots, and unoptimized (`--dev` /
+/// `-O0`) copy temporaries is best-effort.
+///
+/// The raw modes. None of them authenticates anything: for new designs use [[AesGcmKey]] or
+/// `chacha20_poly1305_seal`; these exist for formats that fix the mode (CENC and HLS media, older
+/// file formats and protocols). [[AesKey]] holds one expanded key. [[AesKey.encrypt_ecb]] /
+/// [[AesKey.decrypt_ecb]] are the block primitive over `n * 16` bytes, [[AesKey.encrypt_cbc]] /
+/// [[AesKey.decrypt_cbc]] chain through a caller-held IV, and [[AesCtr]] is a resumable
+/// counter-mode keystream. On targets with AES instructions (AES-NI, ARMv8 AES)
+/// `try_crypto_aes_ctr_xor` runs CTR and every block encryption; without them (and always in the
+/// BIR VM) the bit-sliced core does, sixteen blocks per pass. Block decryption (ECB and CBC
+/// decrypt) always runs on the bit-sliced core. Stack copies of keystream, plaintext and
+/// intermediate blocks are wiped with `std.mem.volatile_zero` before each function returns.
+///
+/// Tests: `aes_tests.blood` (raw modes), `aes_gcm_tests.blood` (the core through AES-GCM).
 namespace std.crypto;
 
 /// AES-128 key length in bytes (FIPS 197 §5).
@@ -209,22 +224,14 @@ priv fn aes_sm_plane(v: simd<u8, 32>, rows: simd<u8, 32>, next_rows: simd<u8, 32
     (d, rot ^ std.simd.u8x32.swizzle(d, opp))
 }
 
-/// Fused ShiftRows + MixColumns streamed across planes with only two live `d` vectors (`d7` and
-/// `prev`) instead of an eight-vector stack array.
+/// A fixed byte permutation fused with MixColumns, streamed across planes with only two live `d`
+/// vectors (`d7` and `prev`) instead of an eight-vector stack array. `rows` is the permutation,
+/// `next_rows` the same permutation rotated by one row inside each column, and `opp` the map to
+/// the byte two rows away in the same column, in the coordinates the caller's tables share:
+/// [[aes_shift_mix]] passes ShiftRows-then-MixColumns tables and [[aes_inv_mix_shift]] passes
+/// MixColumns-then-InvShiftRows tables.
 @inline
-priv fn aes_shift_mix(mut q: [simd<u8, 32>; 8]) {
-    let rows = std.simd.u8x32.from_array([
-        0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11,
-        0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11,
-    ])
-    let next_rows = std.simd.u8x32.from_array([
-        5, 10, 15, 0, 9, 14, 3, 4, 13, 2, 7, 8, 1, 6, 11, 12,
-        5, 10, 15, 0, 9, 14, 3, 4, 13, 2, 7, 8, 1, 6, 11, 12,
-    ])
-    let opp = std.simd.u8x32.from_array([
-        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
-        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
-    ])
+priv fn aes_perm_mix(mut q: [simd<u8, 32>; 8], rows: simd<u8, 32>, next_rows: simd<u8, 32>, opp: simd<u8, 32>) {
     let (d7, m7) = aes_sm_plane(q[7], rows, next_rows, opp)
     let (d0, m0) = aes_sm_plane(q[0], rows, next_rows, opp)
     q[0] = m0 ^ d7
@@ -241,6 +248,115 @@ priv fn aes_shift_mix(mut q: [simd<u8, 32>; 8]) {
     let (d6, m6) = aes_sm_plane(q[6], rows, next_rows, opp)
     q[6] = m6 ^ d5
     q[7] = m7 ^ d6
+}
+
+/// Fused ShiftRows + MixColumns (FIPS 197 §5.1.2, §5.1.3).
+@inline
+priv fn aes_shift_mix(mut q: [simd<u8, 32>; 8]) {
+    let rows = std.simd.u8x32.from_array([
+        0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11,
+        0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11,
+    ])
+    let next_rows = std.simd.u8x32.from_array([
+        5, 10, 15, 0, 9, 14, 3, 4, 13, 2, 7, 8, 1, 6, 11, 12,
+        5, 10, 15, 0, 9, 14, 3, 4, 13, 2, 7, 8, 1, 6, 11, 12,
+    ])
+    let opp = std.simd.u8x32.from_array([
+        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
+        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
+    ])
+    aes_perm_mix(mut q, rows, next_rows, opp)
+}
+
+/// The linear part `L^-1` of the inverse S-box affine map (FIPS 197 §5.3.2):
+/// `b'_i = b_(i+2) ^ b_(i+5) ^ b_(i+7)`, indices mod 8, `q[0]` the low bit. The constant `0x05`
+/// of the full inverse affine map is `L^-1(0x63)`, which [[aes_inv_sub_core]] takes from its input.
+@inline
+priv fn aes_inv_affine(mut q: [simd<u8, 32>; 8]) {
+    let a = q[2] ^ q[5]
+    let b = q[3] ^ q[6]
+    let c = q[4] ^ q[7]
+    let n6 = q[0] ^ q[3] ^ q[5]
+    let n7 = q[1] ^ q[4] ^ q[6]
+    let n0 = a ^ q[7]
+    let n3 = a ^ q[0]
+    let n1 = b ^ q[0]
+    let n4 = b ^ q[1]
+    let n2 = c ^ q[1]
+    let n5 = c ^ q[2]
+    q[0] = n0
+    q[1] = n1
+    q[2] = n2
+    q[3] = n3
+    q[4] = n4
+    q[5] = n5
+    q[6] = n6
+    q[7] = n7
+}
+
+/// InvSubBytes through the forward circuit. With `S(x) = A(inv(x))` and `A(x) = L(x) ^ 0x63`,
+/// `InvS(y) = L^-1(S(L^-1(y) ^ 0x05) ^ 0x63) ^ 0x05 = L^-1(sub_core(L^-1(y ^ 0x63)))`, because
+/// `L^-1(0x63) = 0x05` and [[aes_sub_core]] is `S` without its `0x63`. The input must therefore
+/// be the FIPS 197 state XOR `0x63` in every byte, which is what the `0x63` folded into round keys
+/// `1..=rounds` by [[aes_rk_to_planes]] supplies; the output is the plain FIPS 197 state.
+@inline
+priv fn aes_inv_sub_core(mut q: [simd<u8, 32>; 8]) {
+    aes_inv_affine(mut q)
+    aes_sub_core(mut q)
+    aes_inv_affine(mut q)
+}
+
+/// InvShiftRows is one fixed permutation in each 16-byte half.
+@inline
+priv fn aes_inv_shift(mut q: [simd<u8, 32>; 8]) {
+    let rows = std.simd.u8x32.from_array([
+        0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3,
+        0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3,
+    ])
+    for i in 0..8 { q[i] = std.simd.u8x32.swizzle(q[i], rows) }
+}
+
+/// Fused InvMixColumns + InvShiftRows (FIPS 197 §5.3.3, §5.3.1). InvMixColumns is MixColumns
+/// after the column map `a_r ^= 4 * (a_r ^ a_(r+2))` (two `xtime` steps on the XOR of each byte
+/// with the one two rows away, reduced by `x^8 = x^4 + x^3 + x + 1`), and the MixColumns half
+/// runs through [[aes_perm_mix]] with its three tables composed with InvShiftRows. Both halves
+/// leave a byte value repeated across the state unchanged, so the folded `0x63` passes through.
+@inline
+priv fn aes_inv_mix_shift(mut q: [simd<u8, 32>; 8]) {
+    let opp = std.simd.u8x32.from_array([
+        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
+        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
+    ])
+    let t0 = q[0] ^ std.simd.u8x32.swizzle(q[0], opp)
+    let t1 = q[1] ^ std.simd.u8x32.swizzle(q[1], opp)
+    let t2 = q[2] ^ std.simd.u8x32.swizzle(q[2], opp)
+    let t3 = q[3] ^ std.simd.u8x32.swizzle(q[3], opp)
+    let t4 = q[4] ^ std.simd.u8x32.swizzle(q[4], opp)
+    let t5 = q[5] ^ std.simd.u8x32.swizzle(q[5], opp)
+    let t6 = q[6] ^ std.simd.u8x32.swizzle(q[6], opp)
+    let t7 = q[7] ^ std.simd.u8x32.swizzle(q[7], opp)
+    let t67 = t6 ^ t7
+    q[0] = q[0] ^ t6
+    q[1] = q[1] ^ t67
+    q[2] = q[2] ^ t0 ^ t7
+    q[3] = q[3] ^ t1 ^ t6
+    q[4] = q[4] ^ t2 ^ t67
+    q[5] = q[5] ^ t3 ^ t7
+    q[6] = q[6] ^ t4
+    q[7] = q[7] ^ t5
+    let inv_rows = std.simd.u8x32.from_array([
+        0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3,
+        0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3,
+    ])
+    let inv_next_rows = std.simd.u8x32.from_array([
+        1, 14, 11, 4, 5, 2, 15, 8, 9, 6, 3, 12, 13, 10, 7, 0,
+        1, 14, 11, 4, 5, 2, 15, 8, 9, 6, 3, 12, 13, 10, 7, 0,
+    ])
+    let inv_opp = std.simd.u8x32.from_array([
+        10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5,
+        10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5,
+    ])
+    aes_perm_mix(mut q, inv_rows, inv_next_rows, inv_opp)
 }
 
 /// As with word arrays in ChaCha20, volatile_zero is byte-only. Make the
@@ -363,4 +479,444 @@ priv fn aes_encrypt(keys: [u8; 3840], rounds: u64, mut batch: [u8; 256]) require
     std.simd.u8x32.store(q[6], mut batch, 192)
     std.simd.u8x32.store(q[7], mut batch, 224)
     aes_wipe_planes(mut q)
+}
+
+/// Decrypt sixteen consecutive blocks in place (FIPS 197 §5.3, the straightforward inverse
+/// cipher) with the same round-key planes as [[aes_encrypt]]. Those planes carry `0x63` in round
+/// keys `1..=rounds`; here that offset is exactly what [[aes_inv_sub_core]] needs on its input,
+/// and round key 0, added last, carries none.
+priv fn aes_decrypt(keys: [u8; 3840], rounds: u64, mut batch: [u8; 256]) requires rounds == 10 || rounds == 14 {
+    let q: [simd<u8, 32>; 8] = [
+        std.simd.u8x32.load(batch, 0),
+        std.simd.u8x32.load(batch, 32),
+        std.simd.u8x32.load(batch, 64),
+        std.simd.u8x32.load(batch, 96),
+        std.simd.u8x32.load(batch, 128),
+        std.simd.u8x32.load(batch, 160),
+        std.simd.u8x32.load(batch, 192),
+        std.simd.u8x32.load(batch, 224),
+    ]
+    aes_transpose(mut q)
+    aes_add_key(mut q, keys, rounds)
+    aes_inv_shift(mut q)
+    let r: u64 = rounds - 1
+    while r > 0 {
+        aes_inv_sub_core(mut q)
+        aes_add_key(mut q, keys, r)
+        aes_inv_mix_shift(mut q)
+        r -= 1
+    }
+    aes_inv_sub_core(mut q)
+    aes_add_key(mut q, keys, 0)
+    aes_transpose(mut q)
+    std.simd.u8x32.store(q[0], mut batch, 0)
+    std.simd.u8x32.store(q[1], mut batch, 32)
+    std.simd.u8x32.store(q[2], mut batch, 64)
+    std.simd.u8x32.store(q[3], mut batch, 96)
+    std.simd.u8x32.store(q[4], mut batch, 128)
+    std.simd.u8x32.store(q[5], mut batch, 160)
+    std.simd.u8x32.store(q[6], mut batch, 192)
+    std.simd.u8x32.store(q[7], mut batch, 224)
+    aes_wipe_planes(mut q)
+}
+
+// ---- raw modes: ECB, CBC, CTR ----
+
+/// Failure returned by the raw AES block and mode operations on [[AesKey]].
+@derive(std.Eq, std.Show, Copy)
+pub enum AesError {
+    /// Key length is not 16 bytes (AES-128) or 32 bytes (AES-256).
+    InvalidKeyLength,
+    /// Data length is not a multiple of the 16-byte block ([[AES_BLOCK_LEN]]).
+    PartialBlock,
+}
+
+/// Bytes of caller data staged per hardware AES-CTR call for spans up to this long, so a short
+/// call clears and wipes only a small stack buffer.
+priv const AES_CTR_SHORT_LEN: u64 = 256
+
+/// One expanded AES-128 or AES-256 key: the compact FIPS 197 round keys for the hardware path and
+/// their sixteen-block bit planes for the bit-sliced path (about 4 KiB, zero heap allocations).
+///
+/// Intentionally non-`Copy` so expanded round keys are never copied implicitly. Call
+/// [[AesKey.wipe]] when finished, or wrap in a linear wipe guard / [[Secret]] (via its [[Wipe]]
+/// impl). Every operation on a wiped key traps.
+pub struct AesKey {
+    priv rk: [u8; 240]
+    priv planes: [u8; 3840]
+    priv rounds: u8
+}
+
+@inline
+priv fn AesKey.blank() -> AesKey {
+    AesKey { rk: [0u8; 240], planes: [0u8; 3840], rounds: 0u8 }
+}
+
+/// Expands a 16-byte (AES-128) or 32-byte (AES-256) `key` into a new [[AesKey]].
+/// Fails [[AesError.InvalidKeyLength]] for any other length.
+pub fn AesKey.new(key: [u8]) -> AesKey fails { AesError } {
+    if key.len != AES128_KEY_LEN && key.len != AES256_KEY_LEN { fail AesError.InvalidKeyLength }
+    let k = AesKey.blank()
+    let rounds = aes_expand_rk(key, mut k.rk)
+    aes_rk_to_planes(k.rk, rounds, mut k.planes)
+    k.rounds = rounds.to_u8()
+    k
+}
+
+/// Overwrites `k`'s round keys and bit planes in place via `std.mem.volatile_zero` and marks `k`
+/// as wiped.
+pub fn AesKey.wipe(mut k: AesKey) {
+    std.mem.volatile_zero(mut k.rk)
+    std.mem.volatile_zero(mut k.planes)
+    k.rounds = 0u8
+}
+
+/// Whether `k` is wiped: `rounds` and every byte of the round keys and bit planes are zero, so
+/// clearing `rounds` alone never reads as wiped while key material remains.
+pub fn AesKey.is_wiped(k: AesKey) -> bool {
+    let acc: u8 = k.rounds
+    for i in 0..240 { acc = acc | k.rk[i] }
+    for i in 0..3840 { acc = acc | k.planes[i] }
+    acc == 0u8
+}
+
+/// Number of AES rounds (`10` for AES-128, `14` for AES-256, or `0` when wiped).
+@inline
+pub fn AesKey.rounds(k: AesKey) -> u8 { k.rounds }
+
+/// Whether this target runs AES for `k` in hardware, which decides the speed of
+/// [[AesCtr.xor]], [[AesKey.encrypt_ecb]] and [[AesKey.encrypt_cbc]] (block decryption is always
+/// bit-sliced). Dispatch is invariant for a given process and target.
+pub fn AesKey.has_hw(k: AesKey) -> bool requires k.rounds == 10u8 || k.rounds == 14u8 {
+    aes_hw_ready(k.rk[0..16 * (k.rounds.to_u64() + 1)])
+}
+
+impl Wipe for AesKey {
+    @inline fn wipe_in_place(mut x: Self) { x.wipe() }
+    @inline fn wipe_blank() -> Self { AesKey.blank() }
+    @inline fn wipe_transfer(mut src: Self, mut dst: Self) {
+        dst.wipe()
+        let _ = std.slice.copy_bytes(mut dst.rk, src.rk)
+        let _ = std.slice.copy_bytes(mut dst.planes, src.planes)
+        dst.rounds = src.rounds
+        src.wipe()
+    }
+}
+
+/// Always appends `"<REDACTED>"`, never inspecting or formatting key material.
+impl std.Show for AesKey {
+    fn show(x: Self, mut s: str) { s.push("<REDACTED>") }
+}
+
+/// Whether `try_crypto_aes_ctr_xor` runs in hardware for the compact schedule `rk`, asked with an
+/// empty source so nothing is written.
+@inline
+priv fn aes_hw_ready(rk: [u8]) -> bool {
+    let zero: [u8; 16] = [0; 16]
+    let none: [u8; 1] = [0]
+    gcm_hw_ctr(mut none, rk, zero, b"")
+}
+
+/// XORs `ks` into `data` in place.
+@inline
+priv fn aes_xor_in_place(mut data: [u8], ks: [u8]) requires ks.len == data.len {
+    let n = data.len
+    let i: u64 = 0
+    while n - i >= 32 {
+        std.simd.u8x32.store(std.simd.u8x32.load(data, i) ^ std.simd.u8x32.load(ks, i), mut data, i)
+        i += 32
+    }
+    if n - i >= 16 {
+        std.simd.u8x16.store(std.simd.u8x16.load(data, i) ^ std.simd.u8x16.load(ks, i), mut data, i)
+        i += 16
+    }
+    if n - i >= 8 {
+        std.bytes.store_u64_le_slice(mut data, i, std.bytes.load_u64_le(data, i) ^ std.bytes.load_u64_le(ks, i))
+        i += 8
+    }
+    while i < n {
+        data[i] = data[i] ^ ks[i]
+        i += 1
+    }
+}
+
+/// Hardware ECB encryption of the whole blocks of `data` in place: each block is the counter of
+/// a one-block `try_crypto_aes_ctr_xor` over zeros. Answers `false` with `data` untouched when the
+/// target has no AES instructions.
+priv fn aes_encrypt_blocks_hw(rk: [u8], mut data: [u8]) -> bool requires data.len & 15 == 0 {
+    if !aes_hw_ready(rk) { return false }
+    let block: [u8; 16] = [0; 16]
+    let zero: [u8; 16] = [0; 16]
+    let at: u64 = 0
+    while at < data.len {
+        let _ = std.slice.copy_bytes(mut block, data[at..at + 16])
+        let _ = gcm_hw_ctr(mut data[at..at + 16], rk, block, zero)
+        at += 16
+    }
+    std.mem.volatile_zero(mut block)
+    true
+}
+
+/// Bit-sliced ECB encryption of the whole blocks of `data` in place, sixteen blocks per pass.
+priv fn aes_encrypt_blocks_sw(planes: [u8; 3840], rounds: u64, mut data: [u8])
+    requires (rounds == 10 || rounds == 14) && data.len & 15 == 0 {
+    let batch: [u8; 256] = [0; 256]
+    let at: u64 = 0
+    while at < data.len {
+        let n = std.num.min<u64>(256, data.len - at)
+        let _ = std.slice.copy_bytes(mut batch, data[at..at + n])
+        aes_encrypt(planes, rounds, mut batch)
+        let _ = std.slice.copy_bytes(mut data[at..at + n], batch[0..n])
+        at += n
+    }
+    std.mem.volatile_zero(mut batch)
+}
+
+/// Bit-sliced ECB decryption of the whole blocks of `data` in place, sixteen blocks per pass.
+priv fn aes_decrypt_blocks_sw(planes: [u8; 3840], rounds: u64, mut data: [u8])
+    requires (rounds == 10 || rounds == 14) && data.len & 15 == 0 {
+    let batch: [u8; 256] = [0; 256]
+    let at: u64 = 0
+    while at < data.len {
+        let n = std.num.min<u64>(256, data.len - at)
+        let _ = std.slice.copy_bytes(mut batch, data[at..at + n])
+        aes_decrypt(planes, rounds, mut batch)
+        let _ = std.slice.copy_bytes(mut data[at..at + n], batch[0..n])
+        at += n
+    }
+    std.mem.volatile_zero(mut batch)
+}
+
+/// ECB encryption (SP 800-38A §6.1) of `data` in place: every 16-byte block is encrypted on its
+/// own (FIPS 197 `Cipher`), so one block is just `data.len == 16`. Fails
+/// [[AesError.PartialBlock]] with `data` untouched unless `data.len` is a multiple of 16; an
+/// empty `data` is a no-op. ECB shows which plaintext blocks repeat: use it only as the block
+/// primitive or where a format requires it.
+pub fn AesKey.encrypt_ecb(k: AesKey, mut data: [u8]) fails { AesError } requires k.rounds == 10u8 || k.rounds == 14u8 {
+    if data.len & 15 != 0 { fail AesError.PartialBlock }
+    let rounds = k.rounds.to_u64()
+    if aes_encrypt_blocks_hw(k.rk[0..16 * (rounds + 1)], mut data) { return }
+    aes_encrypt_blocks_sw(k.planes, rounds, mut data)
+}
+
+/// ECB decryption (SP 800-38A §6.1) of `data` in place: every 16-byte block is decrypted on its
+/// own (FIPS 197 `InvCipher`), sixteen blocks per bit-sliced pass. Fails
+/// [[AesError.PartialBlock]] with `data` untouched unless `data.len` is a multiple of 16; an
+/// empty `data` is a no-op.
+pub fn AesKey.decrypt_ecb(k: AesKey, mut data: [u8]) fails { AesError } requires k.rounds == 10u8 || k.rounds == 14u8 {
+    if data.len & 15 != 0 { fail AesError.PartialBlock }
+    aes_decrypt_blocks_sw(k.planes, k.rounds.to_u64(), mut data)
+}
+
+/// Hardware CBC encryption of the whole blocks of `data` in place, one chained block per
+/// `try_crypto_aes_ctr_xor` call, leaving the last ciphertext block in `iv`. Answers `false` with
+/// `data` and `iv` untouched when the target has no AES instructions.
+priv fn aes_cbc_encrypt_hw(rk: [u8], mut iv: [u8; 16], mut data: [u8]) -> bool requires data.len & 15 == 0 {
+    if !aes_hw_ready(rk) { return false }
+    let block: [u8; 16] = [0; 16]
+    let zero: [u8; 16] = [0; 16]
+    let at: u64 = 0
+    while at < data.len {
+        let _ = std.slice.copy_bytes(mut block, data[at..at + 16])
+        aes_xor_in_place(mut block, iv)
+        let _ = gcm_hw_ctr(mut data[at..at + 16], rk, block, zero)
+        let _ = std.slice.copy_bytes(mut iv, data[at..at + 16])
+        at += 16
+    }
+    std.mem.volatile_zero(mut block)
+    true
+}
+
+/// Bit-sliced CBC encryption of the whole blocks of `data` in place. Chaining makes every block
+/// wait for the one before it, so each block costs a full sixteen-lane pass.
+priv fn aes_cbc_encrypt_sw(planes: [u8; 3840], rounds: u64, mut iv: [u8; 16], mut data: [u8])
+    requires (rounds == 10 || rounds == 14) && data.len & 15 == 0 {
+    let batch: [u8; 256] = [0; 256]
+    let at: u64 = 0
+    while at < data.len {
+        let _ = std.slice.copy_bytes(mut batch, data[at..at + 16])
+        aes_xor_in_place(mut batch[0..16], iv)
+        aes_encrypt(planes, rounds, mut batch)
+        let _ = std.slice.copy_bytes(mut data[at..at + 16], batch[0..16])
+        let _ = std.slice.copy_bytes(mut iv, batch[0..16])
+        at += 16
+    }
+    std.mem.volatile_zero(mut batch)
+}
+
+/// CBC encryption (SP 800-38A §6.2) of `data` in place: `C_i = E_K(P_i ^ C_(i-1))` with
+/// `C_0 = iv`. On return `iv` holds the last ciphertext block, so a following call continues the
+/// same chain and encrypting a message in pieces equals encrypting it at once. Fails
+/// [[AesError.PartialBlock]] with `data` and `iv` untouched unless `data.len` is a multiple of
+/// 16 (padding, such as PKCS #7, is the caller's); an empty `data` is a no-op. Start every
+/// message from an unpredictable `iv`. Without AES instructions this runs one block per
+/// bit-sliced pass, far slower than [[AesKey.decrypt_cbc]].
+pub fn AesKey.encrypt_cbc(k: AesKey, mut iv: [u8; 16], mut data: [u8]) fails { AesError }
+    requires k.rounds == 10u8 || k.rounds == 14u8 {
+    if data.len & 15 != 0 { fail AesError.PartialBlock }
+    let rounds = k.rounds.to_u64()
+    if aes_cbc_encrypt_hw(k.rk[0..16 * (rounds + 1)], mut iv, mut data) { return }
+    aes_cbc_encrypt_sw(k.planes, rounds, mut iv, mut data)
+}
+
+/// CBC decryption (SP 800-38A §6.2) of `data` in place: `P_i = D_K(C_i) ^ C_(i-1)` with
+/// `C_0 = iv`, sixteen blocks per bit-sliced pass. On return `iv` holds the last ciphertext
+/// block, so a following call continues the same chain and decrypting a message in pieces equals
+/// decrypting it at once. Fails [[AesError.PartialBlock]] with `data` and `iv` untouched unless
+/// `data.len` is a multiple of 16; an empty `data` is a no-op. Removing padding is the caller's.
+pub fn AesKey.decrypt_cbc(k: AesKey, mut iv: [u8; 16], mut data: [u8]) fails { AesError }
+    requires k.rounds == 10u8 || k.rounds == 14u8 {
+    if data.len & 15 != 0 { fail AesError.PartialBlock }
+    let rounds = k.rounds.to_u64()
+    let batch: [u8; 256] = [0; 256]
+    let last: [u8; 16] = [0; 16]
+    let at: u64 = 0
+    while at < data.len {
+        let n = std.num.min<u64>(256, data.len - at)
+        let _ = std.slice.copy_bytes(mut batch, data[at..at + n])
+        let _ = std.slice.copy_bytes(mut last, data[at + n - 16..at + n])
+        aes_decrypt(k.planes, rounds, mut batch)
+        aes_xor_in_place(mut batch[0..16], iv)
+        if n > 16 { aes_xor_in_place(mut batch[16..n], data[at..at + n - 16]) }
+        let _ = std.slice.copy_bytes(mut data[at..at + n], batch[0..n])
+        let _ = std.slice.copy_bytes(mut iv, last)
+        at += n
+    }
+    std.mem.volatile_zero(mut batch)
+}
+
+/// A resumable AES-CTR keystream position (SP 800-38A §6.5 with the §B.1 standard incrementing
+/// function over the whole block): the 16-byte counter block is one big-endian 128-bit integer
+/// that steps by one per block, carrying through every byte and wrapping from all-`0xff` to zero.
+///
+/// The state is the counter block of the keystream block in use and how many of its bytes are
+/// spent, so it holds no key material and needs no wipe. Intentionally non-`Copy`: running two
+/// copies over different data reuses keystream, which reveals the XOR of the two plaintexts. For
+/// the same reason never start two streams under one key from overlapping counter ranges.
+pub struct AesCtr {
+    priv counter: [u8; 16]
+    priv used: u8
+}
+
+/// A keystream that starts at the first byte of `E_K(iv)`, where `iv` is the initial 16-byte
+/// counter block.
+pub fn AesCtr.new(iv: [u8; 16]) -> AesCtr {
+    AesCtr { counter: iv, used: 0u8 }
+}
+
+/// Moves `c` forward by `n` keystream bytes.
+@inline
+priv fn aes_ctr_advance(mut c: AesCtr, n: u64) {
+    let total = c.used.to_u64() + (n & 15)
+    let blocks = (n >> 4) + (total >> 4)
+    c.used = (total & 15).to_u8()
+    if blocks == 0 { return }
+    let lo = std.bytes.load_u64_be(c.counter, 8)
+    let next = lo.wrapping_add(blocks)
+    std.bytes.store_u64_be_slice(mut c.counter, 8, next)
+    if next < lo {
+        let hi = std.bytes.load_u64_be(c.counter, 0)
+        std.bytes.store_u64_be_slice(mut c.counter, 0, hi.wrapping_add(1))
+    }
+}
+
+/// Hardware AES-CTR over `data` in place, continuing `c` from the start of a block.
+/// `try_crypto_aes_ctr_xor` steps only the low 32 bits of the counter (`inc32`), so each call
+/// stops where that word would wrap and the next starts from the carried 128-bit counter. The
+/// intrinsic needs a source apart from its destination, so `data` passes through `stage`,
+/// `stage.len` bytes at a time; the part of `stage` that was used is wiped before return. The
+/// caller has already seen [[aes_hw_ready]] answer `true`.
+@inline
+priv fn aes_ctr_xor_staged(rk: [u8], mut c: AesCtr, mut data: [u8], mut stage: [u8])
+    requires c.used == 0u8 && stage.len >= 16 && stage.len & 15 == 0 {
+    let at: u64 = 0
+    while at < data.len {
+        // Blocks left before the low counter word wraps: 1..=2^32.
+        let room: u64 = 0x1_0000_0000 - std.bytes.load_u32_be(c.counter, 12).to_u64()
+        let n = std.num.min<u64>(std.num.min<u64>(stage.len, data.len - at), room << 4)
+        let _ = std.slice.copy_bytes(mut stage[0..n], data[at..at + n])
+        let _ = gcm_hw_ctr(mut data[at..at + n], rk, c.counter, stage[0..n])
+        aes_ctr_advance(mut c, n)
+        at += n
+    }
+    let spent = std.num.min<u64>(stage.len, data.len)
+    std.mem.volatile_zero(mut stage[0..spent])
+}
+
+/// [[aes_ctr_xor_staged]] through a 4 KiB stage, kept out of line so shorter calls never clear it.
+@inline(never)
+priv fn aes_ctr_xor_bulk(rk: [u8], mut c: AesCtr, mut data: [u8]) requires c.used == 0u8 {
+    let stage: [u8; 4096] = [0; 4096]
+    aes_ctr_xor_staged(rk, mut c, mut data, mut stage)
+}
+
+/// Hardware AES-CTR over `data` in place, continuing `c`: the rest of a block `c` stopped inside
+/// comes from a one-block keystream that is wiped before return, and the bytes after it go
+/// through [[aes_ctr_xor_staged]]. Answers `false` with `data` and `c` untouched when the target
+/// has no AES instructions.
+priv fn aes_ctr_xor_hw(rk: [u8], mut c: AesCtr, mut data: [u8]) -> bool {
+    if !aes_hw_ready(rk) { return false }
+    let at: u64 = 0
+    if c.used != 0u8 && data.len > 0 {
+        let used = c.used.to_u64()
+        let ks: [u8; 16] = [0; 16]
+        let zero: [u8; 16] = [0; 16]
+        let _ = gcm_hw_ctr(mut ks, rk, c.counter, zero)
+        at = std.num.min<u64>(16 - used, data.len)
+        aes_xor_in_place(mut data[0..at], ks[used..used + at])
+        std.mem.volatile_zero(mut ks)
+        aes_ctr_advance(mut c, at)
+    }
+    if at == data.len { return true }
+    if data.len - at > AES_CTR_SHORT_LEN {
+        aes_ctr_xor_bulk(rk, mut c, mut data[at..])
+        return true
+    }
+    let stage: [u8; 256] = [0; 256]
+    aes_ctr_xor_staged(rk, mut c, mut data[at..], mut stage)
+    true
+}
+
+/// Writes the sixteen counter blocks `counter, counter + 1, ...` (128-bit big-endian, wrapping)
+/// into `batch`.
+priv fn aes_ctr_fill(counter: [u8; 16], mut batch: [u8; 256]) {
+    let hi = std.bytes.load_u64_be(counter, 0)
+    let lo = std.bytes.load_u64_be(counter, 8)
+    for i in 0..16 {
+        let l = lo.wrapping_add(i)
+        let h = if l < lo { hi.wrapping_add(1) } else { hi }
+        std.bytes.store_u64_be_slice(mut batch, 16 * i, h)
+        std.bytes.store_u64_be_slice(mut batch, 16 * i + 8, l)
+    }
+}
+
+/// Bit-sliced AES-CTR over `data` in place, continuing `c`: sixteen keystream blocks per pass,
+/// starting each pass at the block `c` is in. Keystream left over at the end of a call is wiped,
+/// not kept, so a call that stops mid-batch costs its next call a fresh pass.
+priv fn aes_ctr_xor_sw(planes: [u8; 3840], rounds: u64, mut c: AesCtr, mut data: [u8])
+    requires rounds == 10 || rounds == 14 {
+    if data.len == 0 { return }
+    let batch: [u8; 256] = [0; 256]
+    let at: u64 = 0
+    while at < data.len {
+        aes_ctr_fill(c.counter, mut batch)
+        aes_encrypt(planes, rounds, mut batch)
+        let skip = c.used.to_u64()
+        let n = std.num.min<u64>(256 - skip, data.len - at)
+        aes_xor_in_place(mut data[at..at + n], batch[skip..skip + n])
+        aes_ctr_advance(mut c, n)
+        at += n
+    }
+    std.mem.volatile_zero(mut batch)
+}
+
+/// XORs the next `data.len` keystream bytes into `data` in place, which both encrypts and
+/// decrypts, and moves `c` past them. Calls continue exactly where the previous one stopped, in
+/// the middle of a block too, so processing a message in any pieces equals processing it at once;
+/// any length is accepted and an empty `data` is a no-op. `key` must be the same on every call for
+/// one message. Never let two messages under one key share a counter block.
+pub fn AesCtr.xor(mut c: AesCtr, key: AesKey, mut data: [u8]) requires key.rounds == 10u8 || key.rounds == 14u8 {
+    let rounds = key.rounds.to_u64()
+    if aes_ctr_xor_hw(key.rk[0..16 * (rounds + 1)], mut c, mut data) { return }
+    aes_ctr_xor_sw(key.planes, rounds, mut c, mut data)
 }
