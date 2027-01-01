@@ -759,3 +759,42 @@ test "Ord for f64 and f32 orders infinities, subnormals, signed zeros, and NaNs"
         }
     }
 }
+
+test "next_multiple_of aligns unsigned integers across boundaries and exhaustive u8" {
+    for a in 0u64..=255u64 {
+        for b in 1u64..=255u64 {
+            let want = a.div_ceil(b) * b
+            if want <= 255u64 {
+                assert a.to_u8().next_multiple_of(b.to_u8()).to_u64() == want
+            }
+        }
+    }
+
+    assert 0u16.next_multiple_of(8u16) == 0u16
+    assert 1u16.next_multiple_of(8u16) == 8u16
+    assert 16u16.next_multiple_of(8u16) == 16u16
+    assert 17u16.next_multiple_of(8u16) == 24u16
+    assert std.u16.MAX.next_multiple_of(1u16) == std.u16.MAX
+    assert std.u16.MAX.next_multiple_of(std.u16.MAX) == std.u16.MAX
+    assert 1u16.next_multiple_of(std.u16.MAX) == std.u16.MAX
+
+    assert 0u32.next_multiple_of(16u32) == 0u32
+    assert 17u32.next_multiple_of(16u32) == 32u32
+    assert std.u32.MAX.next_multiple_of(1u32) == std.u32.MAX
+    assert std.u32.MAX.next_multiple_of(std.u32.MAX) == std.u32.MAX
+
+    assert 0u64.next_multiple_of(8u64) == 0u64
+    assert 1u64.next_multiple_of(8u64) == 8u64
+    assert 8u64.next_multiple_of(8u64) == 8u64
+    assert 9u64.next_multiple_of(8u64) == 16u64
+    assert std.u64.MAX.next_multiple_of(1u64) == std.u64.MAX
+    assert std.u64.MAX.next_multiple_of(std.u64.MAX) == std.u64.MAX
+    assert (std.u64.MAX - 2u64).next_multiple_of(3u64) == std.u64.MAX
+}
+
+test "bool.to_u16 and bool.to_u32 map false to 0 and true to 1" {
+    assert false.to_u16() == 0u16
+    assert true.to_u16() == 1u16
+    assert false.to_u32() == 0u32
+    assert true.to_u32() == 1u32
+}
