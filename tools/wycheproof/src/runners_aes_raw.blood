@@ -1,0 +1,338 @@
+/// Wycheproof v1 runners for the raw AES modes in `std.crypto`: `AesKey` CBC and ECB, and
+/// `AesCtr`.
+///
+/// `std` stops at the modes, so what the vector formats add on top lives here as test code, none
+/// of it constant time: PKCS #7 padding (RFC 5652 §6.3, called PKCS #5 by the vector file), the
+/// RFC 7518 §5.2 `AES_CBC_HMAC_SHA2` layout, and the RFC 3394 key wrap, which is the only pinned
+/// suite that drives single AES blocks in both directions.
+namespace wycheproof
+
+/// RFC 3394 §2.2.3.1 default initial value.
+priv const KW_DEFAULT_IV: u64 = 0xA6A6A6A6A6A6A6A6
+
+/// `msg` followed by its PKCS #7 padding to the next 16-byte boundary: `n` bytes of value `n`,
+/// `1 <= n <= 16`.
+priv fn pkcs7_pad(msg: [u8]) -> Vec<u8> {
+    let n = 16 - (msg.len() & 15)
+    let out: Vec<u8> = Vec.with_capacity(msg.len() + n)
+    for b in msg { out.push(b) }
+    for _ in 0u64..n { out.push(n.to_u8()) }
+    out
+}
+
+/// Length of the message inside PKCS #7-padded `data`, or `None` unless `data` is a non-empty
+/// whole number of blocks ending in `n` bytes of value `n`, `1 <= n <= 16`.
+priv fn pkcs7_message_len(data: [u8]) -> Option<u64> {
+    if data.len() == 0 || (data.len() & 15) != 0 { return .None }
+    let n = data[data.len() - 1].to_u64()
+    if n == 0 || n > 16 { return .None }
+    for i in data.len() - n..data.len() {
+        if data[i].to_u64() != n { return .None }
+    }
+    .Some(data.len() - n)
+}
+
+/// `AesKey.encrypt_cbc` over `data` in place from `iv`; `false` when `std` rejects the key
+/// length, the IV length is not 16 or `data` is not whole blocks.
+priv fn aes_cbc_encrypt_in_place(key: [u8], iv: [u8], mut data: [u8]) -> bool {
+    if iv.len() != 16 { return false }
+    let chain: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut chain, iv)
+    match (try std.crypto.AesKey.new(key)) {
+        .Ok(k) => {
+            let kk = k
+            let done = (try kk.encrypt_cbc(mut chain, mut data)) is .Ok(_)
+            kk.wipe()
+            done
+        }
+        .Err(_) => false,
+    }
+}
+
+/// `AesKey.decrypt_cbc` over `data` in place from `iv`; `false` when `std` rejects the key
+/// length, the IV length is not 16 or `data` is not whole blocks.
+priv fn aes_cbc_decrypt_in_place(key: [u8], iv: [u8], mut data: [u8]) -> bool {
+    if iv.len() != 16 { return false }
+    let chain: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut chain, iv)
+    match (try std.crypto.AesKey.new(key)) {
+        .Ok(k) => {
+            let kk = k
+            let done = (try kk.decrypt_cbc(mut chain, mut data)) is .Ok(_)
+            kk.wipe()
+            done
+        }
+        .Err(_) => false,
+    }
+}
+
+/// Whether AES-CBC with PKCS #7 padding maps `msg` to `ct` under `key` and `iv` and back:
+/// `encrypt_cbc` of the padded message must give `ct`, and `decrypt_cbc` of `ct` must give a
+/// correctly padded `msg`. An empty answer means both held; otherwise it names what did not.
+priv fn cbc_pkcs7_mismatch(key: [u8], iv: [u8], msg: [u8], ct: [u8]) -> str {
+    let sealed = pkcs7_pad(msg)
+    if !aes_cbc_encrypt_in_place(key, iv, mut sealed[..]) { return "encrypt_cbc rejected a padded message" }
+    if !std.bytes.eq(sealed.view_of(), ct) { return "ciphertext mismatch" }
+    let opened = ct.to_vec()
+    if !aes_cbc_decrypt_in_place(key, iv, mut opened[..]) { return "decrypt_cbc rejected a valid ciphertext" }
+    match pkcs7_message_len(opened.view_of()) {
+        .Some(n) => if std.bytes.eq(opened.view_of()[0..n], msg) { "" } else { "plaintext mismatch" },
+        .None => "valid ciphertext decrypted to bad padding",
+    }
+}
+
+/// `aes_cbc_pkcs5_test.json`: AES-128 and AES-256 in CBC mode with PKCS #7 padding.
+priv fn run_aes_cbc_pkcs5(suite: str, raw: [u8], want_tests: u64) -> Counts {
+    let c = Counts {}
+    let file = try { std.json.decode_bytes<CipherFile>(raw)? } catch {
+        err => { note_fail(mut c, suite, 0, "json decode: $err"); return c }
+    }
+    let seen: u64 = 0
+    for g in file.testGroups {
+        for tc in g.tests {
+            seen += 1
+            if (g.keySize != 128 && g.keySize != 256) || g.ivSize != 128 {
+                c.skipped += 1
+                continue
+            }
+            let key = hex_to_bytes(tc.key) ?? { note_fail(mut c, suite, tc.tcId, "bad key hex"); continue }
+            let iv = hex_to_bytes(tc.iv) ?? { note_fail(mut c, suite, tc.tcId, "bad iv hex"); continue }
+            let msg = hex_to_bytes(tc.msg) ?? { note_fail(mut c, suite, tc.tcId, "bad msg hex"); continue }
+            let ct = hex_to_bytes(tc.ct) ?? { note_fail(mut c, suite, tc.tcId, "bad ct hex"); continue }
+            if tc.result == "valid" {
+                let why = cbc_pkcs7_mismatch(key.view_of(), iv.view_of(), msg.view_of(), ct.view_of())
+                if why.len() > 0 { note_fail(mut c, suite, tc.tcId, why) } else { c.passed += 1 }
+            } else if tc.result == "invalid" {
+                // Either `decrypt_cbc` refuses a ciphertext that is not whole blocks, or the
+                // padding check refuses what it decrypts to. The raw decryption must still be
+                // the inverse of `encrypt_cbc`.
+                let opened = ct.view_of().to_vec()
+                if !aes_cbc_decrypt_in_place(key.view_of(), iv.view_of(), mut opened[..]) {
+                    if (ct.len() & 15) != 0 { c.passed += 1 } else { note_fail(mut c, suite, tc.tcId, "decrypt_cbc rejected whole blocks") }
+                } else if pkcs7_message_len(opened.view_of()) is .Some(_) {
+                    note_fail(mut c, suite, tc.tcId, "invalid padding accepted")
+                } else if !aes_cbc_encrypt_in_place(key.view_of(), iv.view_of(), mut opened[..]) || !std.bytes.eq(opened.view_of(), ct.view_of()) {
+                    note_fail(mut c, suite, tc.tcId, "encrypt_cbc does not invert decrypt_cbc")
+                } else {
+                    c.passed += 1
+                }
+            } else {
+                note_fail(mut c, suite, tc.tcId, "unclassified result=${tc.result} flags=[${join_flags(tc.flags)}]")
+            }
+        }
+    }
+    check_total(mut c, suite, file.numberOfTests, seen, want_tests)
+    c
+}
+
+/// Whether `tag` is the RFC 7518 §5.2.2.1 tag of `aad`, `iv` and `ct` under `mac_key`: the first
+/// `tag.len()` bytes of HMAC-SHA-256 (16-byte key) or HMAC-SHA-512 (32-byte key) over
+/// `aad || iv || ct || AL`, where `AL` is the bit length of `aad` as 64 bits big-endian.
+priv fn cbc_hmac_tag_ok(mac_key: [u8], aad: [u8], iv: [u8], ct: [u8], tag: [u8]) -> bool {
+    let input = std.bytes.Bytes.with_capacity(aad.len() + iv.len() + ct.len() + 8)
+    input.push_bytes(aad)
+    input.push_bytes(iv)
+    input.push_bytes(ct)
+    let al: [u8; 8] = [0; 8]
+    std.bytes.store_u64_be_slice(mut al, 0, aad.len() * 8)
+    input.push_bytes(al)
+    let full: [u8; 64] = [0; 64]
+    let full_len: u64 = if mac_key.len() == 16 {
+        std.crypto.hmac_sha256_into(mac_key, input.view_of(), mut full[0..32])
+        32
+    } else {
+        std.crypto.hmac_sha512_into(mac_key, input.view_of(), mut full)
+        64
+    }
+    tag.len() * 2 == full_len && std.crypto.ct_eq(full[0..tag.len()], tag)
+}
+
+/// `a128cbc_hs256_test.json` and `a256cbc_hs512_test.json`: AES-CBC with PKCS #7 padding
+/// authenticated by a truncated HMAC (RFC 7518 §5.2.3 and §5.2.5). The key is the MAC key followed
+/// by the AES key, each half the total.
+priv fn run_aes_cbc_hmac(suite: str, raw: [u8], want_tests: u64) -> Counts {
+    let c = Counts {}
+    let file = try { std.json.decode_bytes<AeadFile>(raw)? } catch {
+        err => { note_fail(mut c, suite, 0, "json decode: $err"); return c }
+    }
+    let seen: u64 = 0
+    for g in file.testGroups {
+        for tc in g.tests {
+            seen += 1
+            if (g.keySize != 256 && g.keySize != 512) || g.tagSize * 2 != g.keySize || g.ivSize != 128 {
+                c.skipped += 1
+                continue
+            }
+            let key = hex_to_bytes(tc.key) ?? { note_fail(mut c, suite, tc.tcId, "bad key hex"); continue }
+            let iv = hex_to_bytes(tc.iv) ?? { note_fail(mut c, suite, tc.tcId, "bad iv hex"); continue }
+            let aad = hex_to_bytes(tc.aad) ?? { note_fail(mut c, suite, tc.tcId, "bad aad hex"); continue }
+            let msg = hex_to_bytes(tc.msg) ?? { note_fail(mut c, suite, tc.tcId, "bad msg hex"); continue }
+            let ct = hex_to_bytes(tc.ct) ?? { note_fail(mut c, suite, tc.tcId, "bad ct hex"); continue }
+            let tag = hex_to_bytes(tc.tag) ?? { note_fail(mut c, suite, tc.tcId, "bad tag hex"); continue }
+            if key.len() * 8 != g.keySize {
+                note_fail(mut c, suite, tc.tcId, "key length differs from keySize")
+                continue
+            }
+            let half = key.len() / 2
+            let mac_key = key.view_of()[0..half]
+            let enc_key = key.view_of()[half..key.len()]
+            let tag_ok = cbc_hmac_tag_ok(mac_key, aad.view_of(), iv.view_of(), ct.view_of(), tag.view_of())
+            if tc.result == "valid" {
+                if !tag_ok {
+                    note_fail(mut c, suite, tc.tcId, "valid tag rejected")
+                    continue
+                }
+                let why = cbc_pkcs7_mismatch(enc_key, iv.view_of(), msg.view_of(), ct.view_of())
+                if why.len() > 0 { note_fail(mut c, suite, tc.tcId, why) } else { c.passed += 1 }
+            } else if tc.result == "invalid" {
+                if tag_ok { note_fail(mut c, suite, tc.tcId, "invalid tag accepted") } else { c.passed += 1 }
+            } else {
+                note_fail(mut c, suite, tc.tcId, "unclassified result=${tc.result} flags=[${join_flags(tc.flags)}]")
+            }
+        }
+    }
+    check_total(mut c, suite, file.numberOfTests, seen, want_tests)
+    c
+}
+
+/// RFC 3394 §2.2.1 wrap of `plain` (at least two 64-bit blocks) under `k`: six rounds of one
+/// `AesKey.encrypt_ecb` block per 64-bit block.
+priv fn kw_wrap(k: std.crypto.AesKey, plain: [u8]) -> Vec<u8> fails { std.crypto.AesError }
+    requires plain.len() >= 16 && (plain.len() & 7) == 0 {
+    let n = plain.len() >> 3
+    let out: Vec<u8> = Vec.filled(plain.len() + 8, 0u8)
+    for i in 0u64..plain.len() { out[8 + i] = plain[i] }
+    let a = KW_DEFAULT_IV
+    let block: [u8; 16] = [0; 16]
+    for j in 0u64..6 {
+        for i in 1u64..n + 1 {
+            std.bytes.store_u64_be_slice(mut block, 0, a)
+            for b in 0u64..8 { block[8 + b] = out[8 * i + b] }
+            k.encrypt_ecb(mut block)?
+            a = std.bytes.load_u64_be(block, 0) ^ (n * j + i)
+            for b in 0u64..8 { out[8 * i + b] = block[8 + b] }
+        }
+    }
+    let head: [u8; 8] = [0; 8]
+    std.bytes.store_u64_be_slice(mut head, 0, a)
+    for b in 0u64..8 { out[b] = head[b] }
+    out
+}
+
+/// RFC 3394 §2.2.2 unwrap of `wrapped` (at least three 64-bit blocks) under `k`, one
+/// `AesKey.decrypt_ecb` block per step: the key data, or `None` when the recovered initial value
+/// is not the default one (§2.2.3).
+priv fn kw_unwrap(k: std.crypto.AesKey, wrapped: [u8]) -> Option<Vec<u8>> fails { std.crypto.AesError }
+    requires wrapped.len() >= 24 && (wrapped.len() & 7) == 0 {
+    let n = (wrapped.len() >> 3) - 1
+    let out: Vec<u8> = Vec.filled(wrapped.len() - 8, 0u8)
+    for i in 0u64..out.len() { out[i] = wrapped[8 + i] }
+    let a = std.bytes.load_u64_be(wrapped, 0)
+    let block: [u8; 16] = [0; 16]
+    let j: u64 = 6
+    while j > 0 {
+        j -= 1
+        let i = n
+        while i > 0 {
+            std.bytes.store_u64_be_slice(mut block, 0, a ^ (n * j + i))
+            for b in 0u64..8 { block[8 + b] = out[8 * (i - 1) + b] }
+            k.decrypt_ecb(mut block)?
+            a = std.bytes.load_u64_be(block, 0)
+            for b in 0u64..8 { out[8 * (i - 1) + b] = block[8 + b] }
+            i -= 1
+        }
+    }
+    if a == KW_DEFAULT_IV { .Some(out) } else { .None }
+}
+
+/// One key-wrap case that reaches AES: a valid one must wrap to `ct` and unwrap to `msg`, an
+/// invalid one must fail the unwrap's integrity check.
+priv fn check_key_wrap_case(mut c: Counts, suite: str, tc: CipherCase, key: [u8], msg: [u8], ct: [u8]) {
+    let valid = tc.result == "valid"
+    let verdict: Result<str, std.crypto.AesError> = try {
+        let k = std.crypto.AesKey.new(key)?
+        let unwrapped = kw_unwrap(k, ct)?
+        let why = if !valid {
+            if unwrapped is .Some(_) { "invalid wrapping accepted" } else { "" }
+        } else if msg.len() < 16 || (msg.len() & 7) != 0 {
+            "valid vector outside RFC 3394 key data sizes"
+        } else if !std.bytes.eq(kw_wrap(k, msg)?.view_of(), ct) {
+            "wrap mismatch"
+        } else {
+            match unwrapped {
+                .Some(got) => if std.bytes.eq(got.view_of(), msg) { "" } else { "unwrap mismatch" },
+                .None => "valid wrapping rejected",
+            }
+        }
+        k.wipe()
+        why
+    }
+    match verdict {
+        .Ok(why) => if why.len() > 0 { note_fail(mut c, suite, tc.tcId, why) } else { c.passed += 1 },
+        .Err(err) => note_fail(mut c, suite, tc.tcId, "AesKey failed: $err"),
+    }
+}
+
+/// `aes_wrap_test.json`: the RFC 3394 key wrap over `AesKey.encrypt_ecb` and
+/// `AesKey.decrypt_ecb` for AES-128 and AES-256. A ciphertext RFC 3394 defines no unwrap for
+/// (shorter than 24 bytes or not a multiple of 8) never reaches AES and is skipped, not passed.
+priv fn run_aes_key_wrap(suite: str, raw: [u8], want_tests: u64) -> Counts {
+    let c = Counts {}
+    let file = try { std.json.decode_bytes<CipherFile>(raw)? } catch {
+        err => { note_fail(mut c, suite, 0, "json decode: $err"); return c }
+    }
+    let seen: u64 = 0
+    for g in file.testGroups {
+        for tc in g.tests {
+            seen += 1
+            if tc.result != "valid" && tc.result != "invalid" && !(tc.result == "acceptable" && all_flags_in(tc.flags, ["ShortKey"])) {
+                note_fail(mut c, suite, tc.tcId, "unclassified result=${tc.result} flags=[${join_flags(tc.flags)}]")
+                continue
+            }
+            let key = hex_to_bytes(tc.key) ?? { note_fail(mut c, suite, tc.tcId, "bad key hex"); continue }
+            let msg = hex_to_bytes(tc.msg) ?? { note_fail(mut c, suite, tc.tcId, "bad msg hex"); continue }
+            let ct = hex_to_bytes(tc.ct) ?? { note_fail(mut c, suite, tc.tcId, "bad ct hex"); continue }
+            if (g.keySize != 128 && g.keySize != 256) || ct.len() < 24 || (ct.len() & 7) != 0 {
+                if tc.result == "valid" && (g.keySize == 128 || g.keySize == 256) {
+                    note_fail(mut c, suite, tc.tcId, "valid vector outside RFC 3394 ciphertext sizes")
+                } else {
+                    c.skipped += 1
+                }
+                continue
+            }
+            if tc.result == "acceptable" {
+                note_fail(mut c, suite, tc.tcId, "acceptable vector reaches AES without a contract")
+                continue
+            }
+            check_key_wrap_case(mut c, suite, tc, key.view_of(), msg.view_of(), ct.view_of())
+        }
+    }
+    check_total(mut c, suite, file.numberOfTests, seen, want_tests)
+    c
+}
+
+/// Whether `AesCtr` reproduces the CTR part of AES-GCM with a 96-bit IV (SP 800-38D §7.1): the
+/// keystream that starts at counter block `iv || 00000002` must turn `msg` into `ct` in one call
+/// and `ct` back into `msg` in two calls cut in the middle.
+priv fn aes_ctr_matches_gcm(key: [u8], iv: [u8], msg: [u8], ct: [u8]) -> bool {
+    if iv.len() != 12 || ct.len() != msg.len() { return false }
+    let start: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut start[0..12], iv)
+    start[15] = 2
+    match (try std.crypto.AesKey.new(key)) {
+        .Ok(k) => {
+            let kk = k
+            let sealed = msg.to_vec()
+            let seal = std.crypto.AesCtr.new(start)
+            seal.xor(kk, mut sealed[..])
+            let opened = ct.to_vec()
+            let cut = ct.len() / 2
+            let open = std.crypto.AesCtr.new(start)
+            open.xor(kk, mut opened[0..cut])
+            open.xor(kk, mut opened[cut..])
+            kk.wipe()
+            std.bytes.eq(sealed.view_of(), ct) && std.bytes.eq(opened.view_of(), msg)
+        }
+        .Err(_) => false,
+    }
+}

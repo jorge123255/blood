@@ -9,6 +9,13 @@ priv struct AeadGroup { priv ivSize: u64 = 0, priv keySize: u64 = 0, priv tagSiz
 priv struct AeadCase { priv tcId: u64 = 0, priv key: str = "", priv iv: str = "", priv aad: str = "", priv msg: str = "", priv ct: str = "", priv tag: str = "", priv result: str = "", priv flags: Vec<str> = [] }
 
 @derive(std.Json, Default)
+priv struct CipherFile { priv numberOfTests: u64 = 0, priv testGroups: Vec<CipherGroup> = [] }
+@derive(std.Json, Default)
+priv struct CipherGroup { priv ivSize: u64 = 0, priv keySize: u64 = 0, priv tests: Vec<CipherCase> = [] }
+@derive(std.Json, Default)
+priv struct CipherCase { priv tcId: u64 = 0, priv key: str = "", priv iv: str = "", priv msg: str = "", priv ct: str = "", priv result: str = "", priv flags: Vec<str> = [] }
+
+@derive(std.Json, Default)
 priv struct StreamCipherFile { priv numberOfTests: u64 = 0, priv testGroups: Vec<StreamCipherGroup> = [] }
 @derive(std.Json, Default)
 priv struct StreamCipherGroup { priv algorithm: str = "", priv keySize: u64 = 0, priv ivSize: u64 = 0, priv counterSize: u64 = 0, priv tests: Vec<StreamCipherCase> = [] }

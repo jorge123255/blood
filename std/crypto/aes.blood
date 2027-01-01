@@ -27,6 +27,15 @@
 /// intermediate blocks are wiped with `std.mem.volatile_zero` before each function returns.
 ///
 /// Tests: `aes_tests.blood` (raw modes), `aes_gcm_tests.blood` (the core through AES-GCM).
+///
+/// Tool checks of the raw modes, with their limits in `README.md`. BINSEC/Rel (`tools/binsec`,
+/// the `aes*_key_init`, `aes*_ecb_*`, `aes*_cbc_*` and `aes*_ctr_xor` targets) covers the bit-sliced
+/// path on baseline x86-64 for fixed lengths, and checks timing only, not erasure. `ctgrind`
+/// (`tools/ctgrind`, suite `aes_raw_modes`) runs key setup, wiping and all three modes under
+/// Valgrind with the key marked secret: block decryption and key setup on the bit-sliced core,
+/// encryption and CTR on AES-NI when the CPU has it. Wycheproof (`tools/wycheproof`) supplies
+/// CBC, key-wrap and AES-GCM vectors. No tool checks the timing of the ARMv8 AES path, of 256-bit
+/// VAES, or of bit-sliced encryption and CTR compiled for AVX2.
 namespace std.crypto;
 
 /// AES-128 key length in bytes (FIPS 197 §5).

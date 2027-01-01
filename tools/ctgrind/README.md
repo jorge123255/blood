@@ -14,7 +14,8 @@ or release archives.
   over all inputs for fixed-size kernels (for example 32-byte inputs on baseline x86-64 SSE2).
 - **`tools/ctgrind/`** (Valgrind Memcheck) runs the real release-compiled Linux x86-64 binary end
   to end on poisoned concrete secrets, covering multi-block and streaming inputs (200-byte and
-  256-byte SHA-2, 131-byte HMAC keys, 272-byte 17-block AES-GCM, 600-byte ChaCha20 hitting the
+  256-byte SHA-2, 131-byte HMAC keys, 272-byte 17-block AES-GCM, raw AES-ECB, CBC and CTR up to
+  4,113 bytes, 600-byte ChaCha20 hitting the
   8-block `cc_batch_words` SIMD path, and 128/192/256/257-byte Poly1305 hitting the 4-way
   accumulator plus tail), `Secret<T>` and `std.Redacted<T>`
   wrappers, `volatile_zero` runtime zeroization checks, and `pkg/tls` wrappers, record framing, and
@@ -27,13 +28,13 @@ or release archives.
   `pkg/verify/`, `pkg/tls/`, and `harness/` into a private temp workspace, runs `blood lint` and `blood test` on
   the driver, lints and builds the harness with `BLOOD_STD_STORE=0` and `--release --symbols`,
   checks the native Valgrind guard (exit `3`), verifies both negative controls exit `42` with
-  `1/1` matching taint context, runs all 33 fail-closed suites expecting exit `0` with `0/0`
+  `1/1` matching taint context, runs all 34 fail-closed suites expecting exit `0` with `0/0`
   Memcheck errors under `BLOOD_RT_NOCACHE=1 BLOOD_RT_SCRUB=1`, optionally runs the 4 tracked
   non-blocking audit suites (`--include-known-leaks`), runs the fail-closed
   `objdump -d` `div`/`idiv` gate (zero allowlisted instructions), and writes logs plus
   `summary.md` under `--out`.
-- `harness/` (`package.blood`, `main.blood`, `tls.blood`, `extra.blood`, `more.blood`, `edges.blood`) — standalone Blood harness covering:
-  - **33 fail-closed suites (`--all`, 0 Memcheck errors required):**
+- `harness/` (`package.blood`, `main.blood`, `tls.blood`, `extra.blood`, `more.blood`, `edges.blood`, `aes_raw.blood`) — standalone Blood harness covering:
+  - **34 fail-closed suites (`--all`, 0 Memcheck errors required):**
     1. `ct` (`std.crypto.ct_*`)
     2. `ed25519` (`std.crypto.ed25519_*`)
     3. `hmac` (`std.crypto.hmac_sha{256,384,512}_*`, streaming)
@@ -67,6 +68,7 @@ or release archives.
     31. `tls_hkdf_thresholds_and_ct_ops` (`tls.hkdf_extract`/`hkdf_expand` 3h+1 B and `derive_secret` across SHA-256/384/512, `tls.KeySchedule` early/handshake/master for SHA-256/384, `tls.HalfConn.seal` + `rekey` across 0..=960 B AEAD framing thresholds, `Secret.{init_with,with_bytes,wipe_with,sip_hash*}`, `ct_{carry,add_carry,borrow,add_wide,copy_if}`, raw `x25519` and `x25519_public`)
     32. `tls_sha_hmac_hkdf_boundaries` (`tls.hkdf_expand_label` at exact `info_len = 128` inline vs `129` cold, `tls.hmac_into` and streaming `tls.Hmac` at exact block-size and block-size+1 keys plus empty message, `tls.hkdf_extract` over-block-size salt, `tls.hkdf_expand` 1 B and empty-info, `tls.hash_into` 56/112 B and 64/128 B, and `tls.Sha2` cross-block `fork`)
     33. `aead_hoisted_and_rekey_boundaries` (`AesGcmHoisted.seal_spans` for AES-128 and AES-256 across powers 1/4/8 and 0..=256 B edges, `chacha20_poly1305_seal_spans` 1..=129 B empty-middle + 1-byte suffix, `tls.HalfConn` 3 consecutive rekeys across all three suites, and direct `tls.AeadKey.new`/`seal`/`zeroize` with `tls.internal.disarm_aead_key` at 0 and 128 B)
+    34. `aes_raw_modes` (`std.crypto.AesKey` `new`/`rounds`/`has_hw`/`is_wiped`/`wipe` + `Secret.from_mut`/`wipe`, `encrypt_ecb`/`decrypt_ecb` and `encrypt_cbc`/`decrypt_cbc` for AES-128 and AES-256 across 16/32/256/272/528 B plus CBC chained over two calls, `AesCtr.xor` across 0..=4,113 B, split calls, and counter blocks that wrap at 32 and 128 bits; the key is poisoned in every call, encryption also poisons the plaintext and the CBC IV, decryption runs on the still-poisoned ciphertext with a poisoned CBC IV, the CTR counter block is public; SP 800-38A F.1, F.2 and F.5 vectors in both directions). Decryption is always the bit-sliced core. `encrypt_ecb`, `encrypt_cbc` and `AesCtr.xor` use the AES instructions when the CPU Valgrind presents has them, and the suite prints which one ran; see the scope note below
   - **2 negative controls:** `--self-test-leak` (branch taint) and `--self-test-mem-leak` (address taint).
   - **4 tracked known-issue / declassification audit modes (`--include-known-leaks`):**
     `--known-tls-ec-mul`, `--known-tls-ecdsa-sign`, `--known-tls-rsa-pss`, and
@@ -139,10 +141,21 @@ manifest's compiler flags (no ARM64 sysroot or linker required), disassembles ev
 - **`BLOOD_CPU=generic` (SSE2-only):** The `SimdIsa.Generic` `emit_lane_swizzle`
   stack-spill/indexed-load issue was fixed on `main`, so all 13 fail-closed suites at the time
   passed on `--cpu generic` with the updated shipping compiler (`lto=off` and `lto=full`, included
-  in `v0.0.9+`); the fail-closed set was later expanded to 33 suites.
+  in `v0.0.9+`); the fail-closed set was later expanded to 34 suites.
   `crypto-ctgrind.yml` runs fast `x86-64-v3` / `lto=off` by default (with `workflow_dispatch`
   selectable CPU/LTO), while `compiler-release.yml` gates both `x86-64-v3` and `generic` against
   the newly built compiler.
+- **Raw AES modes (`aes_raw_modes`) and the hardware path:** the harness cannot choose between
+  the AES instructions and the bit-sliced core. `std.crypto` asks the CPU at run time, and
+  `--cpu` takes a CPU name, not a feature switch. Decryption (`decrypt_ecb`, `decrypt_cbc`) and
+  the key schedule always run the bit-sliced core, so every run checks those. `encrypt_ecb`,
+  `encrypt_cbc` and `AesCtr.xor` run the AES instructions on a CPU that has AES-NI, under both
+  `--cpu x86-64-v3` and `--cpu generic`; the suite prints which path ran in
+  `harness-all.out.log`. On such a CPU their bit-sliced path is not run. It passed once by hand (34
+  suites, 0 Memcheck errors) on a harness built with `BLOOD_CPU=-mno-aes`, which drops the AES
+  helper and compiles for baseline SSE2, and which `--cpu` rejects. Bit-sliced encryption and CTR
+  compiled for AVX2 have no `ctgrind` run at all. `tools/binsec` checks the bit-sliced path of
+  all six operations on baseline `x86-64` for fixed lengths.
 - **Single-bit declassification & pre-existing `pkg/tls` findings:** `aes_gcm_open`,
   `chacha20_poly1305_open`, and `x25519_shared`/`x25519_shared_into` intentionally branch once on
   `ct_eq` (tag validity) or `ct_is_zero_u64` (low-order point). Without production declassification

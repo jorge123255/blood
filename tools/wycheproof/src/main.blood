@@ -50,7 +50,10 @@ priv fn parse_args(args: [str]) -> Parsed {
 
 priv fn dispatch_suite(entry: VectorFile, raw: [u8]) -> Counts {
     match entry.kind {
+        VectorKind.AesCbcHmac => run_aes_cbc_hmac(entry.name, raw, entry.expected_tests),
+        VectorKind.AesCbcPkcs5 => run_aes_cbc_pkcs5(entry.name, raw, entry.expected_tests),
         VectorKind.AesGcm => run_aes_gcm(entry.name, raw, entry.expected_tests),
+        VectorKind.AesKeyWrap => run_aes_key_wrap(entry.name, raw, entry.expected_tests),
         VectorKind.ChaCha20Poly1305 => run_chacha20_poly1305(entry.name, raw, entry.expected_tests),
         VectorKind.ChaCha20Counter => run_chacha20_counter(entry.name, raw, entry.expected_tests),
         VectorKind.X25519 => run_x25519(entry.name, raw, entry.expected_tests),

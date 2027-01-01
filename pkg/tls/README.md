@@ -133,8 +133,9 @@ not `pkg/tls`-only):
   latches pin off AES-NI, PCLMULQDQ, and SHA-NI, and results hold only for the fixed public lengths tested.
   `x86-64-v3` (AVX2/BMI2) is outside `tools/binsec`.
 - **`tools/ctgrind`** (`.github/workflows/crypto-ctgrind.yml` and `.github/workflows/compiler-release.yml`):
-  33 fail-closed Valgrind Memcheck suites (covering `std.crypto` and `pkg/tls`; in those suites,
-  only key setup and `*_seal` paths run with poisoned secrets, while `aes_gcm_open`,
+  34 fail-closed Valgrind Memcheck suites (covering `std.crypto` and `pkg/tls`; in those suites,
+  only key setup, `*_seal` paths and the unauthenticated raw AES modes (`AesKey` ECB and CBC in
+  both directions, `AesCtr`) run with poisoned secrets, while `aes_gcm_open`,
   `chacha20_poly1305_open`, and `HalfConn.open` run with unpoisoned keys for functional round-trip
   and tampered-tag checks only; poisoned-secret `HalfConn.open` runs only inside the tracked capped
   `tls-record-open` suite below), 2 negative
@@ -153,12 +154,12 @@ not `pkg/tls`-only):
   for per-suite caps and baseline sites). Findings within their documented sites and error/context
   caps emit warnings and do not block; exceeding a cap, introducing an unexpected error, missing
   the completion marker, or crashing still fails the run.
-- **`tools/wycheproof`** (`.github/workflows/crypto-wycheproof.yml` and `.github/workflows/compiler-release.yml`): 52 pinned C2SP Wycheproof
+- **`tools/wycheproof`** (`.github/workflows/crypto-wycheproof.yml` and `.github/workflows/compiler-release.yml`): 56 pinned C2SP Wycheproof
   files (38 calling `pkg/tls` verification/ECDH entry points directly — 12,735 executed, 299
-  skipped, 13,034 total — and 14 targeting `std.crypto` primitives, with `ed25519` also verifying
-  `publicKeyDer` via `tls.Cert.parse`; 14,963 executed, 506 skipped for unsupported parameters,
-  15,469 total), plus the built-in BLAKE3 vector suite (105 checks; 15,068 executed across 53
-  suites).
+  skipped, 13,034 total — and 18 targeting `std.crypto` primitives, with `ed25519` also verifying
+  `publicKeyDer` via `tls.Cert.parse`; 15,367 executed, 671 skipped for unsupported parameters or,
+  in `aes_wrap`, for lengths RFC 3394 defines no unwrap for, 16,038 total), plus the built-in
+  BLAKE3 vector suite (105 checks; 15,472 executed across 57 suites).
 - **`tools/tls-limbo`** (`.github/workflows/crypto-limbo.yml` and `.github/workflows/compiler-release.yml`): pinned C2SP `x509-limbo` X.509
   path-validation suite (9,810 total, 9,762 run, 9,740 passing, 9 `skips.tsv` rules covering 48
   non-goal cases). The 22 `xfail.tsv` entries are 21 `false_accept` cases, where `pkg/tls`

@@ -8,7 +8,7 @@ Standalone pure-Blood verifier running pinned [C2SP/wycheproof](https://github.c
 [BLAKE3-team/BLAKE3](https://github.com/BLAKE3-team/BLAKE3) `test_vectors/test_vectors.json` suite
 (`src/runners_blake3.blood`) against `std.hash`.
 
-It sits outside the root bootstrap workspace (`Workspace { members: ["."] }`). Each of the 52 files in `src/manifest.blood` is pinned at commit
+It sits outside the root bootstrap workspace (`Workspace { members: ["."] }`). Each of the 56 files in `src/manifest.blood` is pinned at commit
 `cb2308fa39a7451e03405ef4796d62dc9924d82d` with its SHA-256 digest, `expected_tests`, and
 `expected_skipped`. The SHA-256 digest is verified before decoding; `numberOfTests`, observed test
 case count, and `expected_skipped` are verified after decoding and traversal. The embedded
@@ -60,7 +60,10 @@ Explicit contract rules:
 
 | Suite | Contract | Skipped groups |
 | --- | --- | --- |
-| `aes_gcm` | Valid: both `aes_gcm_open` and `aes_gcm_seal` verified. Invalid: 96-bit IVs must fail `BadTag` without altering a pre-populated sentinel output; non-96-bit invalid IVs must fail `InvalidNonceLength` on both `open` and `seal` without altering sentinel output | `keySize == 192`, `tagSize != 128`, non-96-bit non-invalid IVs |
+| `aes_gcm` | Valid: both `aes_gcm_open` and `aes_gcm_seal` verified. For a 96-bit IV, `AesCtr` started at the counter block made of `iv` followed by `00000002` must also turn `msg` into `ct` in one call and `ct` back into `msg` in two calls (79 cases). Invalid: 96-bit IVs must fail `BadTag` without altering a pre-populated sentinel output; non-96-bit invalid IVs must fail `InvalidNonceLength` on both `open` and `seal` without altering sentinel output | `keySize == 192`, `tagSize != 128`, non-96-bit non-invalid IVs |
+| `aes_cbc_pkcs5` | `AesKey.encrypt_cbc` / `AesKey.decrypt_cbc` with PKCS #7 padding applied and checked by the tool (`std` has no padding). Valid: the padded message must encrypt to `ct`, and `ct` must decrypt to a correctly padded `msg`. Invalid: either `decrypt_cbc` refuses a ciphertext that is not whole blocks (`NoPadding`, empty `ct`), or the tool's padding check refuses the decryption (`BadPadding`) and `encrypt_cbc` maps that decryption back to `ct` | `keySize == 192` (72 of 216) |
+| `a128cbc_hs256`, `a256cbc_hs512` | RFC 7518 §5.2 layout assembled by the tool: key = MAC key followed by AES key, tag = first half of HMAC-SHA-256/512 over `aad`, `iv`, `ct`, and the bit length of `aad`. Valid: the tag must verify and the AES-CBC part must satisfy the `aes_cbc_pkcs5` valid rule (AES-128 in `a128cbc_hs256`, AES-256 in `a256cbc_hs512`). Invalid (`ModifiedTag`): the tag must not verify | None |
+| `aes_wrap` | RFC 3394 key wrap written in the tool over single-block `AesKey.encrypt_ecb` (wrap) and `AesKey.decrypt_ecb` (unwrap). Valid: `msg` must wrap to `ct` and `ct` must unwrap to `msg`. Invalid (`ModifiedIv`): the unwrap's integrity check must fail | `keySize == 192` (55 of 165), and the 38 cases whose `ct` is shorter than 24 bytes or not a multiple of 8, which RFC 3394 defines no unwrap for and which never reach AES (`acceptable` is allowed there only with `ShortKey`) |
 | `chacha20_poly1305` | Valid: both `open` and `seal` verified. Invalid: 96-bit IVs must fail `AeadOpenError.BadTag` without altering a pre-populated sentinel output; non-96-bit invalid RFC 8439 IVs are statically rejected by the `[u8; 12]` nonce parameter (verified via `to_arr12`) | `keySize != 256`, `tagSize != 128`, non-96-bit non-invalid IVs |
 | `chacha20_counter` | Valid: `chacha20_xor` and `chacha20_xor_into` must both match `ct`, and `chacha20_xor` must decrypt `ct` back to `msg`; invalid `CounterOverflow` must fail `AeadError.InputTooLong` (via `chacha20_xor`) and `AeadSealError.InputTooLong` (via `chacha20_xor_into`) without altering output buffers | `algorithm == "XChaCha20"` (192-bit nonce, 64-bit counter) |
 | `x25519` | Raw `x25519` checked on every case; `acceptable` flags restricted to the RFC 7748 allowlist; `x25519_shared` must fail `LowOrderPoint` iff the output is all zero (`ZeroSharedSecret`) and match otherwise | None |
