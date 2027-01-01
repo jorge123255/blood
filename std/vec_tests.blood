@@ -2671,3 +2671,43 @@ test "Vec.reserve preserves length for NonZeroU8" {
     let got: u8 = v[0]
     assert got == 1u8
 }
+
+@budget(max_heap_allocs: 0)
+priv fn first_last_view_0(v: Vec<str>) -> (u64, u64) {
+    let a: u64 = match v.first() { .Some(s) => s.len(), .None => 0 }
+    let b: u64 = match v.last() { .Some(s) => s.len(), .None => 0 }
+    (a, b)
+}
+
+test "Vec.first and Vec.last borrow endpoints for Copy, owning, and linear elements" {
+    let empty: Vec<u64> = []
+    assert empty.first().is_none()
+    assert empty.last().is_none()
+
+    let single: Vec<u64> = [42]
+    assert single.first().cloned() == .Some(42)
+    assert single.last().cloned() == .Some(42)
+
+    let nums: Vec<u64> = [10, 20, 30]
+    assert nums.first().cloned() == .Some(10)
+    assert nums.last().cloned() == .Some(30)
+
+    let words: Vec<str> = [
+        "vec-first-heap-value-beyond-inline-cap",
+        "middle",
+        "vec-last-heap-value-beyond-inline-cap!",
+    ]
+    let (fl, ll) = first_last_view_0(words)
+    assert fl == 38 && ll == 38
+    assert words.first().cloned() == .Some("vec-first-heap-value-beyond-inline-cap")
+    assert words.last().cloned() == .Some("vec-last-heap-value-beyond-inline-cap!")
+
+    let lin: Vec<Tok> = Vec.new_linear()
+    assert lin.first().is_none()
+    assert lin.last().is_none()
+    lin.push_linear(Tok { id: 7, label: "a" })
+    lin.push_linear(Tok { id: 9, label: "b" })
+    assert lin.first().map { move t => t.id } == .Some(7)
+    assert lin.last().map { move t => t.id } == .Some(9)
+    lin.drain_with { move t => let Tok { id: _, label: _ } = move t }
+}

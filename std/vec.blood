@@ -480,6 +480,20 @@ pub fn std.Vec.get_cloned<T: std.Clone>(v: std.Vec<T>, i: u64) -> std.Option<T> 
     }
 }
 
+/// Borrows the first item in place as `view T` without copying, or returns `None` when `v` is
+/// empty. Matches [[std.slice.first]]; chain `.cloned()` for an owned copy.
+@inline
+pub fn std.Vec.first<T: ?Discard>(v: std.Vec<T>) -> std.Option<view T> {
+    std.slice.first(v.items.slice(0, v.items.len()))
+}
+
+/// Borrows the last item in place as `view T` without copying, or returns `None` when `v` is
+/// empty. Matches [[std.slice.last]]; chain `.cloned()` for an owned copy.
+@inline
+pub fn std.Vec.last<T: ?Discard>(v: std.Vec<T>) -> std.Option<view T> {
+    std.slice.last(v.items.slice(0, v.items.len()))
+}
+
 /// Replaces item `i`, or `NotFound` past the end.
 pub fn std.Vec.set<T>(mut v: std.Vec<T>, i: u64, move x: T) fails { std.NotFound } {
     if i < v.len() {
