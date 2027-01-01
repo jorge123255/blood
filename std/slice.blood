@@ -2465,6 +2465,102 @@ impl<T: std.Hash + ?Discard> std.Hash for [T] {
     }
 }
 
+/// Whether any element of `xs` is unordered (for example a float NaN).
+priv fn slice_unordered<T: std.Ord + ?Discard>(xs: [T]) -> bool {
+    for i: u64 in 0..xs.len {
+        if std.Ord.unordered(xs[i]) { return true }
+    }
+    false
+}
+
+/// Slices order lexicographically by item (`std.slice.cmp`), matching `std.Vec<T>`.
+impl<T: std.Ord + ?Discard> std.Ord for [T] {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        std.slice.cmp<T>(a, b)
+    }
+    @inline
+    fn unordered(xs: Self) -> bool {
+        slice_unordered<T>(xs)
+    }
+}
+
+/// Fixed-size arrays hash and order by their items (matching `[T]` and `std.Vec<T>`), so
+/// `[u8; 4]` (fourccs), `[u8; 16]` (UUIDs, KIDs, AES keys), `[u8; 32]` (digests) and other
+/// common lengths (`0..=32`, `48`, `64`) work directly as `Map`, `Set`, `BTreeMap` and
+/// `BTreeSet` keys and in `Vec.sort` / `@derive(Hash, Ord)`.
+impl<T: std.Hash + ?Discard> std.Hash for [T; 0] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 1] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 2] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 3] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 4] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 5] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 6] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 7] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 8] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 9] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 10] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 11] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 12] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 13] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 14] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 15] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 16] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 17] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 18] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 19] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 20] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 21] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 22] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 23] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 24] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 25] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 26] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 27] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 28] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 29] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 30] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 31] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 32] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 48] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+impl<T: std.Hash + ?Discard> std.Hash for [T; 64] { @inline fn hash(xs: Self) -> u64 { std.slice.hash<T>(xs) } }
+
+impl<T: std.Ord + ?Discard> std.Ord for [T; 0] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 1] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 2] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 3] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 4] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 5] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 6] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 7] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 8] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 9] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 10] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 11] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 12] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 13] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 14] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 15] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 16] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 17] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 18] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 19] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 20] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 21] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 22] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 23] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 24] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 25] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 26] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 27] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 28] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 29] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 30] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 31] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 32] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 48] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+impl<T: std.Ord + ?Discard> std.Ord for [T; 64] { @inline fn cmp(a: Self, b: Self) -> Ordering { std.slice.cmp<T>(a, b) } @inline fn unordered(xs: Self) -> bool { slice_unordered<T>(xs) } }
+
 /// A new `Vec` of the items in one buffer the length of `xs`, so the copy never regrows it:
 /// concrete or `std.Copy + std.Storable`-bounded calls copy plain items in bulk, while owning,
 /// non-`Copy` affine, borrow-bearing, and `std.Clone`-only generic callers clone one item at a

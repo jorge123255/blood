@@ -3839,3 +3839,142 @@ test "slice for_each forwards fails E and short-circuits" {
     assert seen == 3
     assert lin_drain_sum(move lv) == 100
 }
+
+@derive(Copy, std.Eq, std.Hash, std.Ord)
+priv struct ArrayKeyTag {
+    priv kind: [u8; 4],
+    priv kid: [u8; 16],
+}
+
+priv fn make_kid(tail: u8) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    out[0] = 0x10
+    out[15] = tail
+    out
+}
+
+priv fn hash_any<T: std.Hash + ?Discard>(x: T) -> u64 { std.Hash.hash(x) }
+priv fn cmp_any<T: std.Ord + ?Discard>(a: T, b: T) -> Ordering { std.Ord.cmp(a, b) }
+priv fn unordered_any<T: std.Ord + ?Discard>(x: T) -> bool { std.Ord.unordered(x) }
+
+test "slices implement std.Ord including unordered NaN detection" {
+    let a: Vec<u8> = [1, 2, 3]
+    let b: Vec<u8> = [1, 2, 4]
+    let c: Vec<u8> = [1, 2]
+    assert cmp_any(a.view_of(), a.view_of()) is .Equal
+    assert cmp_any(a.view_of(), b.view_of()) is .Less
+    assert cmp_any(b.view_of(), a.view_of()) is .Greater
+    assert cmp_any(c.view_of(), a.view_of()) is .Less
+    assert !unordered_any(a.view_of())
+
+    let nan = std.f64.from_bits(0x7ff8_0000_0000_0001u64)
+    let f_ok: Vec<f64> = [1.0, 2.0]
+    let f_nan: Vec<f64> = [1.0, nan]
+    assert !unordered_any(f_ok.view_of())
+    assert unordered_any(f_nan.view_of())
+}
+
+test "fixed-size arrays implement std.Hash and std.Ord matching slice semantics" {
+    let e0: [u8; 0] = []
+    assert hash_any(e0) == std.slice.hash<u8>(e0)
+    assert cmp_any(e0, e0) is .Equal
+    assert !unordered_any(e0)
+
+    let l1: [u8; 3] = b"eng"
+    let l2: [u8; 3] = b"spa"
+    assert hash_any(l1) == std.slice.hash<u8>(l1)
+    assert cmp_any(l1, l2) is .Less
+
+    let f1: [u8; 4] = b"avc1"
+    let f2: [u8; 4] = b"hvc1"
+    assert hash_any(f1) == std.slice.hash<u8>(f1)
+    assert cmp_any(f1, f2) is .Less
+
+    let k1 = make_kid(1)
+    let k2 = make_kid(2)
+    assert hash_any(k1) == std.slice.hash<u8>(k1)
+    assert hash_any(k1) != hash_any(k2)
+    assert cmp_any(k1, k1) is .Equal
+    assert cmp_any(k1, k2) is .Less
+    assert cmp_any(k2, k1) is .Greater
+
+    let d32a: [u8; 32] = [0xAAu8; 32]
+    let d32b: [u8; 32] = [0xAAu8; 32]
+    d32b[31] = 0xAB
+    assert hash_any(d32a) == std.slice.hash<u8>(d32a)
+    assert cmp_any(d32a, d32b) is .Less
+
+    let d48a: [u8; 48] = [0x11u8; 48]
+    let d48b: [u8; 48] = [0x11u8; 48]
+    d48b[47] = 0x12
+    assert hash_any(d48a) == std.slice.hash<u8>(d48a)
+    assert cmp_any(d48a, d48b) is .Less
+
+    let d64a: [u8; 64] = [0x22u8; 64]
+    let d64b: [u8; 64] = [0x22u8; 64]
+    d64b[63] = 0x23
+    assert hash_any(d64a) == std.slice.hash<u8>(d64a)
+    assert cmp_any(d64a, d64b) is .Less
+
+    // Owning element type (`str`) and unordered float NaN.
+    let s1: [str; 2] = ["alpha", "beta"]
+    let s2: [str; 2] = ["alpha", "gamma"]
+    assert hash_any(s1) == std.slice.hash<str>(s1)
+    assert cmp_any(s1, s2) is .Less
+
+    let nan = std.f64.from_bits(0x7ff8_0000_0000_0001u64)
+    let fnan: [f64; 2] = [0.0, nan]
+    let fok: [f64; 2] = [0.0, 1.0]
+    assert unordered_any(fnan)
+    assert !unordered_any(fok)
+    assert std.num.min<[f64; 2]>(fnan, fok) == fok
+}
+
+test "fixed-size byte arrays work as Map, Set, BTreeMap, BTreeSet keys and derive Hash/Ord" {
+    let k1 = make_kid(1)
+    let k2 = make_kid(2)
+    let k3 = make_kid(3)
+
+    let m: Map<[u8; 16], u64> = Map.new()
+    m.insert(k2, 20)
+    m.insert(k1, 10)
+    assert m.len() == 2
+    assert m.lookup(k1) == .Some(10)
+    assert m.lookup(k2) == .Some(20)
+    assert m.lookup(k3).is_none()
+
+    let bm: std.BTreeMap<[u8; 16], str> = std.BTreeMap.new()
+    bm.insert(k3, "three")
+    bm.insert(k1, "one")
+    bm.insert(k2, "two")
+    assert bm.keys_cloned() == [k1, k2, k3]
+    assert bm.get_cloned(k2) == .Some("two")
+
+    let fourccs: Set<[u8; 4]> = Set.new()
+    assert fourccs.insert(b"moov")
+    assert fourccs.insert(b"moof")
+    assert !fourccs.insert(b"moov")
+    assert fourccs.contains(b"moof")
+
+    let d1: [u8; 32] = [1u8; 32]
+    let d2: [u8; 32] = [2u8; 32]
+    let bs: std.BTreeSet<[u8; 32]> = std.BTreeSet.new()
+    assert bs.insert(d2)
+    assert bs.insert(d1)
+    assert !bs.insert(d1)
+    assert bs.contains(d1) && bs.contains(d2)
+
+    let sorted: Vec<[u8; 4]> = [b"trak", b"ftyp", b"moov"]
+    sorted.sort()
+    assert sorted == [b"ftyp", b"moov", b"trak"]
+
+    let t1 = ArrayKeyTag { kind: b"cenc", kid: k1 }
+    let t2 = ArrayKeyTag { kind: b"cenc", kid: k2 }
+    let tm: std.BTreeMap<ArrayKeyTag, u64> = std.BTreeMap.new()
+    tm.insert(t2, 2)
+    tm.insert(t1, 1)
+    assert tm.keys_cloned() == [t1, t2]
+    let hm: Map<ArrayKeyTag, u64> = Map.new()
+    hm.insert(t1, 100)
+    assert hm.lookup(t1) == .Some(100)
+}
