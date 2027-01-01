@@ -4345,3 +4345,79 @@ test "Bytes and Option<Bytes> match Vec<u8> layout, auto-borrow, and bulk const 
     cap_b.push_str("hi")
     assert bt_spare_at_least(cap_b, 62u64) >= 62u64
 }
+
+test "Vec<u8> and Bytes signed integer push/put round-trip with load_i* and push_zeros fills zeros" {
+    let i16s: [i16; 5] = [std.i16.MIN, -1025i16, -1i16, 0i16, std.i16.MAX]
+    let i32s: [i32; 5] = [std.i32.MIN, -0x1234_5678i32, -1i32, 0i32, std.i32.MAX]
+    let i64s: [i64; 5] = [std.i64.MIN, -0x0102_0304_0506_0708i64, -1i64, 0i64, std.i64.MAX]
+
+    let v: Vec<u8> = Vec.new()
+    let b = std.bytes.Bytes.new()
+    for x in i16s {
+        let at = v.len()
+        v.push_i16_le(x)
+        v.push_i16_be(x)
+        b.push_i16_le(x)
+        b.push_i16_be(x)
+        assert std.bytes.load_i16_le(v, at) == x
+        assert std.bytes.load_i16_be(v, at + 2) == x
+        assert std.bytes.load_i16_le(b, at) == x
+        assert std.bytes.load_i16_be(b, at + 2) == x
+    }
+    for x in i32s {
+        let at = v.len()
+        v.push_i32_le(x)
+        v.push_i32_be(x)
+        b.push_i32_le(x)
+        b.push_i32_be(x)
+        assert std.bytes.load_i32_le(v, at) == x
+        assert std.bytes.load_i32_be(v, at + 4) == x
+        assert std.bytes.load_i32_le(b, at) == x
+        assert std.bytes.load_i32_be(b, at + 4) == x
+    }
+    for x in i64s {
+        let at = v.len()
+        v.push_i64_le(x)
+        v.push_i64_be(x)
+        b.push_i64_le(x)
+        b.push_i64_be(x)
+        assert std.bytes.load_i64_le(v, at) == x
+        assert std.bytes.load_i64_be(v, at + 8) == x
+        assert std.bytes.load_i64_le(b, at) == x
+        assert std.bytes.load_i64_be(b, at + 8) == x
+    }
+    assert std.bytes.eq(v.view_of(), b.view_of())
+
+    // Overwrite in place via put_i*_{le,be} on both Vec<u8> and Bytes.
+    let pv: Vec<u8> = Vec.filled(28, 0xAAu8)
+    let pb = std.bytes.Bytes.new()
+    pb.resize(28, 0xAAu8)
+    pv.put_i16_le(0, -1234i16); pb.put_i16_le(0, -1234i16)
+    pv.put_i16_be(2, -1234i16); pb.put_i16_be(2, -1234i16)
+    pv.put_i32_le(4, -0x0102_0304i32); pb.put_i32_le(4, -0x0102_0304i32)
+    pv.put_i32_be(8, -0x0102_0304i32); pb.put_i32_be(8, -0x0102_0304i32)
+    pv.put_i64_le(12, std.i64.MIN); pb.put_i64_le(12, std.i64.MIN)
+    pv.put_i64_be(20, -42i64); pb.put_i64_be(20, -42i64)
+    assert std.bytes.load_i16_le(pv, 0) == -1234i16
+    assert std.bytes.load_i16_be(pv, 2) == -1234i16
+    assert std.bytes.load_i32_le(pv, 4) == -0x0102_0304i32
+    assert std.bytes.load_i32_be(pv, 8) == -0x0102_0304i32
+    assert std.bytes.load_i64_le(pv, 12) == std.i64.MIN
+    assert std.bytes.load_i64_be(pv, 20) == -42i64
+    assert std.bytes.eq(pv.view_of(), pb.view_of())
+
+    // push_zeros: zero-length no-op, after prefix, and multi-block fill.
+    let zv: Vec<u8> = [0xFFu8]
+    let zb = std.bytes.Bytes.new()
+    zb.push_byte(0xFFu8)
+    zv.push_zeros(0)
+    zb.push_zeros(0)
+    assert zv.len() == 1 && zb.len() == 1
+    zv.push_zeros(37)
+    zb.push_zeros(37)
+    assert zv.len() == 38 && zb.len() == 38
+    assert zv[0] == 0xFFu8 && zb.byte(0) == 0xFFu8
+    for i in 1u64..38u64 {
+        assert zv[i] == 0u8 && zb.byte(i) == 0u8
+    }
+}

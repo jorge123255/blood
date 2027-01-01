@@ -27,6 +27,48 @@ pub fn std.bytes.store_u64_be_slice(mut dst: [u8], at: u64, v: u64) {
     std.bytes.store_u64_le_slice(mut dst, at, v.swap_bytes())
 }
 
+/// Unaligned two's-complement little-endian two-byte store into `dst[at..at + 2]`, trapping
+/// `bounds_check` past `dst.len`.
+@inline
+pub fn std.bytes.store_i16_le_slice(mut dst: [u8], at: u64, v: i16) {
+    std.bytes.store_u16_le_slice(mut dst, at, v.to_u16())
+}
+
+/// Unaligned two's-complement little-endian four-byte store into `dst[at..at + 4]`, trapping
+/// `bounds_check` past `dst.len`.
+@inline
+pub fn std.bytes.store_i32_le_slice(mut dst: [u8], at: u64, v: i32) {
+    std.bytes.store_u32_le_slice(mut dst, at, v.to_u32())
+}
+
+/// Unaligned two's-complement little-endian eight-byte store into `dst[at..at + 8]`, trapping
+/// `bounds_check` past `dst.len`.
+@inline
+pub fn std.bytes.store_i64_le_slice(mut dst: [u8], at: u64, v: i64) {
+    std.bytes.store_u64_le_slice(mut dst, at, v.to_u64())
+}
+
+/// Unaligned two's-complement big-endian two-byte store into `dst[at..at + 2]`, trapping
+/// `bounds_check` past `dst.len`.
+@inline
+pub fn std.bytes.store_i16_be_slice(mut dst: [u8], at: u64, v: i16) {
+    std.bytes.store_u16_be_slice(mut dst, at, v.to_u16())
+}
+
+/// Unaligned two's-complement big-endian four-byte store into `dst[at..at + 4]`, trapping
+/// `bounds_check` past `dst.len`.
+@inline
+pub fn std.bytes.store_i32_be_slice(mut dst: [u8], at: u64, v: i32) {
+    std.bytes.store_u32_be_slice(mut dst, at, v.to_u32())
+}
+
+/// Unaligned two's-complement big-endian eight-byte store into `dst[at..at + 8]`, trapping
+/// `bounds_check` past `dst.len`.
+@inline
+pub fn std.bytes.store_i64_be_slice(mut dst: [u8], at: u64, v: i64) {
+    std.bytes.store_u64_be_slice(mut dst, at, v.to_u64())
+}
+
 /// Bit `i` set where `d[at + i]` is `c`, for the 64 bytes at `at` (two 32-byte SIMD loads).
 @inline
 @overflow(wrap)
