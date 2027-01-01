@@ -623,6 +623,127 @@ pub fn std.text.trim(s: str) -> str {
     raw_str_view(sb[start..ws_end(s, start)])
 }
 
+/// First byte offset of `s` that is not a Unicode `White_Space` scalar ([[std.text.is_whitespace]]).
+priv fn ws_unicode_start(s: str) -> u64 {
+    let n: u64 = s.len
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b < 128u8 {
+            if b == 32u8 || (b >= 9u8 && b <= 13u8) {
+                i = i + 1u64
+            } else {
+                return i
+            }
+        } else if b == 0xC2u8 || b == 0xE1u8 || b == 0xE2u8 || b == 0xE3u8 {
+            let d: std.text.Decoded = decode_char_lossy(s, i)
+            if std.text.is_whitespace(d.c) {
+                i = i + d.len
+            } else {
+                return i
+            }
+        } else {
+            return i
+        }
+    }
+    n
+}
+
+/// One past the last byte offset of `s[lo..]` that is not a Unicode `White_Space` scalar
+/// ([[std.text.is_whitespace]]). Every non-ASCII `White_Space` scalar is 2 or 3 UTF-8 bytes.
+priv fn ws_unicode_end(s: str, lo: u64) -> u64 requires lo <= s.len {
+    let hi: u64 = s.len
+    while hi > lo {
+        let b0: u8 = s.byte(hi - 1u64)
+        if b0 < 128u8 {
+            if b0 == 32u8 || (b0 >= 9u8 && b0 <= 13u8) {
+                hi = hi - 1u64
+            } else {
+                return hi
+            }
+        } else if (b0 & 0xC0u8) != 0x80u8 {
+            return hi
+        } else {
+            let rem: u64 = hi - lo
+            if rem >= 2u64 {
+                let b1: u8 = s.byte(hi - 2u64)
+                if (b1 & 0xC0u8) != 0x80u8 {
+                    if b1 == 0xC2u8 {
+                        let d: std.text.Decoded = decode_char_lossy(s, hi - 2u64)
+                        if d.len == 2u64 && std.text.is_whitespace(d.c) {
+                            hi = hi - 2u64
+                            continue
+                        }
+                    }
+                    return hi
+                }
+            }
+            if rem >= 3u64 {
+                let b2: u8 = s.byte(hi - 3u64)
+                if (b2 & 0xC0u8) != 0x80u8 {
+                    if b2 == 0xE1u8 || b2 == 0xE2u8 || b2 == 0xE3u8 {
+                        let d: std.text.Decoded = decode_char_lossy(s, hi - 3u64)
+                        if d.len == 3u64 && std.text.is_whitespace(d.c) {
+                            hi = hi - 3u64
+                            continue
+                        }
+                    }
+                    return hi
+                }
+            }
+            return hi
+        }
+    }
+    lo
+}
+
+/// `s` without leading Unicode `White_Space` scalars ([[std.text.is_whitespace]], including
+/// `U+000B`, `U+0085`, `U+00A0`, `U+1680`, `U+2000..=U+200A`, `U+2028`, `U+2029`, `U+202F`,
+/// `U+205F`, and `U+3000`). An owned copy; [[std.text.trim_whitespace_start_view]] borrows
+/// instead. Use [[std.text.trim_start]] for ASCII-only whitespace.
+pub fn std.text.trim_whitespace_start(s: str) -> str {
+    let sb: [u8] = s
+    raw_str_view(sb[ws_unicode_start(s)..s.len])
+}
+
+/// `s` without leading Unicode `White_Space` scalars, as a zero-copy `view str` of `s`.
+/// The owned form is [[std.text.trim_whitespace_start]].
+@budget(max_heap_allocs: 0)
+pub fn std.text.trim_whitespace_start_view(s: str) -> view str {
+    s[ws_unicode_start(s)..s.len]
+}
+
+/// `s` without trailing Unicode `White_Space` scalars ([[std.text.is_whitespace]]). An owned
+/// copy; [[std.text.trim_whitespace_end_view]] borrows instead.
+pub fn std.text.trim_whitespace_end(s: str) -> str {
+    let sb: [u8] = s
+    raw_str_view(sb[0..ws_unicode_end(s, 0)])
+}
+
+/// `s` without trailing Unicode `White_Space` scalars, as a zero-copy `view str` of `s`.
+/// The owned form is [[std.text.trim_whitespace_end]].
+@budget(max_heap_allocs: 0)
+pub fn std.text.trim_whitespace_end_view(s: str) -> view str {
+    s[0..ws_unicode_end(s, 0)]
+}
+
+/// `s` without leading or trailing Unicode `White_Space` scalars ([[std.text.is_whitespace]]),
+/// as a zero-copy `view str` of `s`. The owned form is [[std.text.trim_whitespace]].
+@budget(max_heap_allocs: 0)
+pub fn std.text.trim_whitespace_view(s: str) -> view str {
+    let start: u64 = ws_unicode_start(s)
+    s[start..ws_unicode_end(s, start)]
+}
+
+/// `s` without leading or trailing Unicode `White_Space` scalars ([[std.text.is_whitespace]]).
+/// An owned copy; [[std.text.trim_whitespace_view]] lends the same bytes without allocating.
+/// Use [[std.text.trim]] for ASCII-only whitespace.
+pub fn std.text.trim_whitespace(s: str) -> str {
+    let start: u64 = ws_unicode_start(s)
+    let sb: [u8] = s
+    raw_str_view(sb[start..ws_unicode_end(s, start)])
+}
+
 /// First byte offset at or after `from` where `pred` is false, or `s.len` when every remaining
 /// byte passes (or `from >= s.len`). Walks UTF-8 bytes, not Unicode scalars.
 pub fn std.text.skip_bytes(s: str, from: u64, pred: |u8| -> bool) -> u64 {
