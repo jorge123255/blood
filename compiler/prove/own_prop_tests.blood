@@ -1005,17 +1005,40 @@ test "OwnRule wire codes and names match blood.bir_own_rule_text (b2151)" {
         assert expected_offset == (i + 1u64).to_u32()
         let code = own_rule_code(r)
         assert code == blood.BIR_OWN_RULE_BASE + expected_offset
-        let text = blood.bir_own_rule_text(code)
-        assert text.starts_with("BIR ownership rule ${title}: ")
+        // With nothing more to say the wire code is the rule's own, as before locals were carried.
+        assert own_gap_rule(r, OwnAbout {}) == code
+        let text = blood.bir_own_rule_text(code, "")
+        assert text.ends_with(" [$title]") && !text.contains("BIR ownership rule")
         // Users can usually fix these two themselves, so they say how.
-        if r is .LenderKilled { assert text.contains("`.to_owned()` on a `view`, `.to_vec()` on a `[T]` slice") && text.contains("its own `let`") }
+        if r is .LenderKilled { assert text.contains("finish with the view before this line") && text.contains("`.to_owned()` on a `view`, `.to_vec()` on a `[T]` slice") }
         if r is .BorrowedWrite { assert text.contains("`.clone()` the part you need") && text.contains("`for x in move xs`") }
         assert blood.Name.name(r) == std.text.camel_case(title, '_')
+        // Only `LenderKilled` has cases; on any other rule a stray `kill` changes nothing.
+        if !(r is .LenderKilled) { assert own_gap_rule(r, OwnAbout { kill: .Some(.Freed) }) == code }
     }
-    assert blood.bir_own_rule_text(0u32) == ""
-    assert blood.bir_own_rule_text(blood.BIR_OWN_RULE_BASE) == ""
-    assert blood.bir_own_rule_text(blood.BIR_OWN_RULE_BASE + 15u32) == ""
-    assert blood.bir_own_rule_text(std.u32.MAX) == ""
+    assert blood.bir_own_rule_text(0u32, "") == ""
+    assert blood.bir_own_rule_text(blood.BIR_OWN_RULE_BASE, "") == ""
+    assert blood.bir_own_rule_text(blood.BIR_OWN_RULE_BASE + 19u32, "") == ""
+    assert blood.bir_own_rule_text(std.u32.MAX, "") == ""
+}
+
+test "own_gap_rule carries the LenderKilled case and the local beside the rule, for the message alone" {
+    let kills: Vec<(LenderKill, u32, str)> = [
+        (LenderKill.MutArgument, blood.BIR_OWN_KILL_MUT_ARGUMENT, "is passed as `mut` to this call"),
+        (LenderKill.Assigned, blood.BIR_OWN_KILL_ASSIGNED, "gets a new value here"),
+        (LenderKill.Freed, blood.BIR_OWN_KILL_FREED, "is freed here"),
+        (LenderKill.Captured, blood.BIR_OWN_KILL_CAPTURED, "may be changed by a closure this call can run"),
+    ]
+    for (kill, code, words) in kills {
+        let bare = own_gap_rule(OwnRule.LenderKilled, OwnAbout { kill: .Some(kill) })
+        assert bare == code && blood.ownership_gap_local(bare) is .None
+        let named = own_gap_rule(OwnRule.LenderKilled, OwnAbout { local: .Some(3u32), kill: .Some(kill) })
+        assert (named & 0xffu32) == code && blood.ownership_gap_local(named) == .Some(3u32)
+        let text = blood.bir_own_rule_text(named, "`rows`")
+        assert text.starts_with("`rows` $words") && text.contains(" while the compiler can't rule out that a view into") && text.ends_with(" [LenderKilled]")
+    }
+    let plain = own_gap_rule(OwnRule.UseUninit, OwnAbout { local: .Some(0u32) })
+    assert (plain & 0xffu32) == own_rule_code(OwnRule.UseUninit) && blood.ownership_gap_local(plain) == .Some(0u32)
 }
 
 test "LoanKind covers all 17 reachable states and arena transitions match prior flag table" {

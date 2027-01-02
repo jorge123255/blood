@@ -388,10 +388,16 @@ priv fn local_word(idx: u64, pres: Option<blood.Presentation>) -> str {
 
 /// Bare source name for local `idx` matching `local_word`, without backticks.
 priv fn local_bare(idx: u64, pres: Option<blood.Presentation>) -> str {
+    local_named(idx, pres) ?? "v$idx"
+}
+
+/// The name the source gives local `idx`, or `.None` when `pres` is absent or holds no name
+/// for it (empty or wildcard): for a sentence that reads better unnamed than as `v$idx`.
+priv fn local_named(idx: u64, pres: Option<blood.Presentation>) -> Option<str> {
     match pres {
         .Some(p) if idx < p.locals.len() && p.locals[idx] != "" && p.locals[idx] != "_" =>
-            p.locals[idx].clone()
-        _ => "v$idx"
+            .Some(p.locals[idx].clone())
+        _ => .None
     }
 }
 

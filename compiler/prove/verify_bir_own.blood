@@ -6,8 +6,30 @@ namespace blood.prove;
 
 @derive(std.Eq, blood.Name, Copy)
 pub enum OwnRule { Missing, Dimensions, BorrowedDef, BorrowedReturn, HoleAtDrop, HoleAtReturn, FillOccupied, LivenessMismatch, SlotMismatch, UseUninit, BorrowedWrite, LenderKilled, BorrowWithoutLoan, LinearAtExit }
+
+/// How the instruction a `LenderKilled` refusal points at ends the value a live view reads, so
+/// the message can give the fixes that fit instead of every fix there is.
+@derive(std.Eq, Copy)
+pub enum LenderKill {
+    /// a call takes the whole value as a `mut` argument or receiver
+    MutArgument,
+    /// a store gives the whole value a new one: an assignment, or a `let` a loop runs again
+    Assigned,
+    /// the value is freed: its scope ends, or it is replaced
+    Freed,
+    /// a call can run a closure that changes the value, this call's own or one made earlier
+    Captured,
+}
+
+/// What the verifier can say about a refusal beyond its rule, for the message alone: nothing
+/// here takes part in the verdict. `local` is the `Presentation.locals` index of the written
+/// local the refused instruction changes, frees or reads (`BirSlot.pres_local`; a temporary has
+/// none). `kill` is set only on `OwnRule.LenderKilled`.
 @derive(Copy)
-pub struct OwnInvalid { block: u32, inst: u32, rule: OwnRule, origin: Option<u32> = Option<u32>.None }
+pub struct OwnAbout { pub local: Option<u32> = .None, pub kill: Option<LenderKill> = .None }
+
+@derive(Copy)
+pub struct OwnInvalid { block: u32, inst: u32, rule: OwnRule, origin: Option<u32> = Option<u32>.None, about: OwnAbout = OwnAbout {} }
 
 /// Non-zero `Unsupported.rule` wire code (`blood.BIR_OWN_RULE_BASE + 1..=14`) matching
 /// `blood.bir_own_rule_text`, so BIR ownership faults report their exact rule.
@@ -29,6 +51,19 @@ pub fn own_rule_code(rule: OwnRule) -> u32 {
         OwnRule.LinearAtExit => 14u32
     }
     blood.BIR_OWN_RULE_BASE + offset
+}
+
+/// `Unsupported.rule` for a refusal: `own_rule_code(rule)`, or the code of the `LenderKilled`
+/// case `about.kill` names, with `about.local` packed above it (`blood.bir_own_rule`).
+pub fn own_gap_rule(rule: OwnRule, about: OwnAbout) -> u32 {
+    let code = match about.kill {
+        .Some(.MutArgument) if rule is .LenderKilled => blood.BIR_OWN_KILL_MUT_ARGUMENT
+        .Some(.Assigned) if rule is .LenderKilled => blood.BIR_OWN_KILL_ASSIGNED
+        .Some(.Freed) if rule is .LenderKilled => blood.BIR_OWN_KILL_FREED
+        .Some(.Captured) if rule is .LenderKilled => blood.BIR_OWN_KILL_CAPTURED
+        _ => own_rule_code(rule)
+    }
+    blood.bir_own_rule(code, about.local)
 }
 
 /// Per-module cached leaf-split tables for borrow-bearing `Struct`/`Tuple` and slice types
@@ -98,6 +133,45 @@ priv fn own_origin(f: compiler.BirFunction, bi: u32, ii: u32) -> Option<u32> {
     match blk.term { compiler.BirTerminator.Return { origin, .. } | compiler.BirTerminator.Trap { origin, .. } | compiler.BirTerminator.Interrupt { origin } => origin, _ => Option.None }
 }
 priv fn own_fail(f: compiler.BirFunction, bi: u32, ii: u32, rule: OwnRule) -> OwnInvalid { OwnInvalid { block: bi, inst: ii, rule, origin: own_origin(f, bi, ii) } }
+
+/// The written local behind `slot`, when the source names one (`BirSlot.pres_local`).
+priv fn own_slot_local(f: compiler.BirFunction, slot: u32) -> Option<u32> {
+    if slot.to_u64() < f.slots.len() { f.slots[slot.to_u64()].pres_local } else { .None }
+}
+
+/// `own_fail` that also names the local behind `slot`, the slot the refused instruction is about.
+priv fn own_fail_slot(f: compiler.BirFunction, bi: u32, ii: u32, rule: OwnRule, slot: u32) -> OwnInvalid {
+    OwnInvalid { about: OwnAbout { local: own_slot_local(f, slot) }, ..own_fail(f, bi, ii, rule) }
+}
+
+/// Whether a call takes exactly `at` as a `mut` argument or receiver.
+priv fn own_call_mutates(args: Vec<compiler.BirCallArg>, at: compiler.BirPlace) -> bool {
+    for a in args {
+        if a is compiler.BirCallArg.ByPlace { place, convention: compiler.ParamConvention.Inout } && own_place_eq(place, at) { return true }
+    }
+    false
+}
+
+/// A `LenderKilled` refusal of `inst`, whose use `u` ends a value a live view reads: names the
+/// local behind `u` and, where the instruction says so by itself, how it ends the value. Any
+/// other use (an in-place edit such as a push, a take, or a change to one field or element,
+/// where the local as a whole is not what is passed or stored) leaves `kill` empty and the
+/// message keeps the general advice: a wrong specific hint is worse than none.
+priv fn own_fail_kill(f: compiler.BirFunction, bi: u32, ii: u32, inst: compiler.BirInst, u: OwnPlaceUse) -> OwnInvalid {
+    let whole = u.place.projections.len() == 0
+    let kill: Option<LenderKill> = if u.run { .Some(.Captured) } else {
+        match inst.op {
+            compiler.BirOp.Call { args, .. } | compiler.BirOp.CallFn { args, .. } | compiler.BirOp.CCall { args, .. } =>
+                if whole && u.kind is OwnPlaceKind.Mutate && own_call_mutates(args, u.place) { .Some(.MutArgument) } else { .None }
+            compiler.BirOp.StorePlace { place, .. } =>
+                if whole && u.kind is OwnPlaceKind.Write && own_place_eq(place, u.place) { .Some(.Assigned) } else { .None }
+            compiler.BirOp.DropSlot { slot } =>
+                if u.kind is OwnPlaceKind.Write && slot == u.place.root { .Some(.Freed) } else { .None }
+            _ => .None
+        }
+    }
+    OwnInvalid { about: OwnAbout { local: own_slot_local(f, u.place.root), kill }, ..own_fail(f, bi, ii, OwnRule.LenderKilled) }
+}
 
 priv fn own_proj_eq(a: compiler.BirProj, b: compiler.BirProj) -> bool {
     match (a, b) {
@@ -1842,7 +1916,7 @@ priv fn own_check_return_word(
                     && ((loan_kind_is_storage(sp.kind) && own_frame_lender(m, f, own, sp.lender))
                         || own_lender_freed_at_return(m, f, own, mut om, sp.lender))
                 {
-                    fail own_fail(f, bi, ni, OwnRule.BorrowedReturn)
+                    fail own_fail_slot(f, bi, ni, OwnRule.BorrowedReturn, sp.lender.root)
                 }
             }
         }
@@ -1966,11 +2040,11 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                             let interior = u.kind is OwnPlaceKind.Interior
                             let spares = own_write_spares(m, f, mut om, lay, bt, u.place)
                             if own_check_kill_table(m, f, arena, rloans, lay.r_owner, u, interior, false, spares)
-                                || own_check_kill_table(m, f, arena, sloans, lay.s_owner, u, interior, true, spares) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
+                                || own_check_kill_table(m, f, arena, sloans, lay.s_owner, u, interior, true, spares) { fail own_fail_kill(f, bi.to_u32(), ii.to_u32(), inst_cur, u) }
                             // A marker is no slot's own entry, so no self-loan is exempt (as for `rloans`):
                             // a write to the lent root kills its entry loan too, unless it spares it.
                             for (_, sid) in marks {
-                                if own_check_kill_word(m, f, arena, u, std.u32.MAX, sid.to_u64() >> 6, 1u64 << (sid.to_u64() & 63), interior, false, spares) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
+                                if own_check_kill_word(m, f, arena, u, std.u32.MAX, sid.to_u64() >> 6, 1u64 << (sid.to_u64() & 63), interior, false, spares) { fail own_fail_kill(f, bi.to_u32(), ii.to_u32(), inst_cur, u) }
                             }
                         }
                     }
@@ -3338,9 +3412,9 @@ priv fn verify_bir_own_cfg_peak_paths(m: compiler.BirModule, f: compiler.BirFunc
 }
 
 priv fn own_req_write_access(m: compiler.BirModule, abi: compiler.AbiMemo, f: compiler.BirFunction, access: compiler.BirMem, bi: u64, ii: u64) fails { OwnInvalid } {
-    if mem_derefs_view(m, f, access) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.BorrowedWrite) }
+    if mem_derefs_view(m, f, access) { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.BorrowedWrite, vb_mem_root(access)) }
     match mem_derefs_cell(m, abi, f, access) {
-        CellWalk.Cell => fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.BorrowedWrite)
+        CellWalk.Cell => fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.BorrowedWrite, vb_mem_root(access))
         CellWalk.Bad => fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.Dimensions)
         CellWalk.Clean => ()
     }
@@ -3907,7 +3981,7 @@ priv fn own_solve_slot_flow(
                     own_slot_bound(f, bi, ii, place.root, ns)?
                     let kind = own_linear_kind(om.linear_types, compiler.place_ty(f, place))
                     if kind == 2u8 { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.Dimensions) }
-                    if kind == 1u8 { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied) }
+                    if kind == 1u8 { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied, place.root) }
                 }
                 for pi: u64 in pl.at[k]..pl.at[k + 1] {
                     let u = pl.uses[pi]; own_slot_bound(f, bi, ii, u.place.root, ns)?
@@ -3922,7 +3996,7 @@ priv fn own_solve_slot_flow(
                             if st_r != ST_INIT || (!counted && own_sm_in_projs(moved, path_it, u.place.root, u.place.projections.view_of()))
                                 || (is_unw && !(u.kind is OwnPlaceKind.Write) && !own_pure_owning_memo(m, mut om, f.slots[root].ty))
                                 || (own_sm_has(holes, u.place.root) && own_use_hits_hole_slot(m, f, mut om, holes, moved, mut path_it, u.place, counted, false)) {
-                                fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.UseUninit)
+                                fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.UseUninit, u.place.root)
                             }
                         } else {
                             let pty = compiler.place_ty(f, u.place); let counted = owns_or_linear(m, mut om.abi, om.linear_types, pty)
@@ -3931,17 +4005,17 @@ priv fn own_solve_slot_flow(
                             if bad_uninit || (!counted && own_moved_hits(m, mut om, f, moved, path_it, all_moved, has_any_all_moved, u.place))
                                 || (is_unw && !(u.kind is OwnPlaceKind.Write) && !own_pure_owning_memo(m, mut om, pty))
                                 || (own_sm_has(holes, u.place.root) && own_use_hits_hole_slot(m, f, mut om, holes, moved, mut path_it, u.place, counted, allow_widened)) {
-                                fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.UseUninit)
+                                fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.UseUninit, u.place.root)
                             }
                         }
                     }
                     let view_bad = if u.kind is OwnPlaceKind.Read { place_forges_view_mut(m, f, u.place) } else { place_derefs_view(m, f, u.place) }
                     if view_bad || ((u.kind is OwnPlaceKind.Mutate || u.kind is OwnPlaceKind.Write) && (f.slots[root].kind is compiler.BirSlotKind.ParamBorrow || (own.slots[root].borrowed && !own_lending_bind(inst_cur, own, tracked, nr)))) {
-                        fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.BorrowedWrite)
+                        fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.BorrowedWrite, u.place.root)
                     }
                     if !(u.kind is OwnPlaceKind.Read) {
                         match place_derefs_cell(m, om.abi, f, u.place) {
-                            CellWalk.Cell => fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.BorrowedWrite)
+                            CellWalk.Cell => fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.BorrowedWrite, u.place.root)
                             CellWalk.Bad => fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.Dimensions)
                             CellWalk.Clean => ()
                         }
@@ -3949,9 +4023,9 @@ priv fn own_solve_slot_flow(
                 }
                 if (pl.whole_write.get(k) != std.u32.MAX || (pl.proj_drop.len() > 0 && pl.proj_drop.get(k))) && pl.op_tag.get(k) is OwnOpTag.DropSlot && inst_cur.op is compiler.BirOp.DropSlot { slot } {
                     match inst_cur.ownership {
-                        Option.Some { value: compiler.OwnershipOp.Drop { access } } => if slot != vb_mem_root(access) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch) }
+                        Option.Some { value: compiler.OwnershipOp.Drop { access } } => if slot != vb_mem_root(access) { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch, slot) }
                         Option.None => ()
-                        Option.Some => fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch)
+                        Option.Some => fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch, slot)
                     }
                 }
                 match inst_cur.ownership {
@@ -3982,19 +4056,19 @@ priv fn own_solve_slot_flow(
                                 }
                                 Option.None => own_linear_lost_slot(m, f, own, mut om, holes, path_it, states, mixed, at, true)
                             }
-                            if lost { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LinearAtExit) }
+                            if lost { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.LinearAtExit, at.root) }
                         }
                         if is_drop && own_fork_spill_drop_bad(
                             cfg, states, at.root,
                             at.projections.len() != 0 || !(access is compiler.BirMem.Root),
                         ) {
-                            fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch)
+                            fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch, at.root)
                         }
                         if at.projections.len() == 0 {
-                            if own_hole_at_drop_slot(m, f, own, mut om.abi, holes, mut path_it, states, at.root) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.HoleAtDrop) }
+                            if own_hole_at_drop_slot(m, f, own, mut om.abi, holes, mut path_it, states, at.root) { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.HoleAtDrop, at.root) }
                             if no_flag && own_slot_emptied(own, slot_flags, states, at.root) {
                                 if own.slots[at.root.to_u64()].needs_zero { own_defer_fail(mut mismatch, nb, bi, ii, OwnRule.SlotMismatch) }
-                                else { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch) }
+                                else { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch, at.root) }
                             }
                             own_set_whole_slot(mut holes, mut moved, mut all_moved, has_any_all_moved, mut states, mut partial, mut unwritten, at.root, ST_UNINIT)
                             if has_lin { own_bit_clr(mut mixed, 0, at.root.to_u64()) }
@@ -4010,7 +4084,7 @@ priv fn own_solve_slot_flow(
                                     && own_bit_get(mixed_storage, 0, ar)
                                     && !(has_lin && own_bit_get(mixed, 0, ar))
                                 {
-                                    if !own.slots[ar].needs_zero { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.HoleAtDrop) }
+                                    if !own.slots[ar].needs_zero { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.HoleAtDrop, at.root) }
                                     own_state_set(mut states, ar, ST_MAYBE)
                                 }
                                 if has_lin { if own_bit_get(mixed, 0, ar) { leak = true }; own_bit_clr(mut mixed, 0, ar) }
@@ -4029,7 +4103,7 @@ priv fn own_solve_slot_flow(
                                     && !(access is .Root
                                         && own_slot_known_nonlin(narrow, mixed, r)))
                             if own_state_get(states, r) != ST_UNINIT && occ {
-                                fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied)
+                                fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied, at.root)
                             }
                             own_set_whole_slot(mut holes, mut moved, mut all_moved, has_any_all_moved, mut states, mut partial, mut unwritten, at.root, ST_INIT)
                             if has_lin { own_bit_clr(mut mixed, 0, r) }
@@ -4039,9 +4113,9 @@ priv fn own_solve_slot_flow(
                                 && own_bit_get(mixed_storage, 0, r)
                                 && compiler.owns_buf(m, compiler.place_ty(f, at), mut om.abi)
                             {
-                                fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied)
+                                fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied, at.root)
                             }
-                            if has_lin && own_bit_get(mixed, 0, r) && own_linear_kind(om.linear_types, compiler.place_ty(f, at)) != 0u8 { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied) }
+                            if has_lin && own_bit_get(mixed, 0, r) && own_linear_kind(om.linear_types, compiler.place_ty(f, at)) != 0u8 { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied, at.root) }
                             if own_moved_has(moved, all_moved, has_any_all_moved, at.root) {
                                 try { own_moved_drop_prefix(m, mut om, f, mut moved, path_it, mut all_moved, has_any_all_moved, at)? } catch { OwnIndexOverflow => fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.Dimensions) }
                             }
@@ -4057,21 +4131,21 @@ priv fn own_solve_slot_flow(
                                 && own_slot_owns(slot_flags, r)
                             {
                                 if own.slots[r].needs_zero || own.slots[r].borrowed { own_defer_fail(mut mismatch, nb, bi, ii, OwnRule.UseUninit) }
-                                else { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.UseUninit) }
+                                else { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.UseUninit, at.root) }
                             }
-                            if own_hole_at_drop_slot(m, f, own, mut om.abi, holes, mut path_it, states, at.root) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.HoleAtDrop) }
+                            if own_hole_at_drop_slot(m, f, own, mut om.abi, holes, mut path_it, states, at.root) { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.HoleAtDrop, at.root) }
                             if has_lin && !(access is .Root
                                     && own_slot_known_nonlin(narrow, mixed, r))
                                 && own_linear_lost_slot(
                                     m, f, own, mut om, holes, path_it, states, mixed, at, false,
                                 )
                             {
-                                fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied)
+                                fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied, at.root)
                             }
                             own_set_whole_slot(mut holes, mut moved, mut all_moved, has_any_all_moved, mut states, mut partial, mut unwritten, at.root, ST_INIT)
                             if has_lin { own_bit_clr(mut mixed, 0, r) }
                         } else {
-                            if has_lin && own_linear_lost_slot(m, f, own, mut om, holes, path_it, states, mixed, at, false) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied) }
+                            if has_lin && own_linear_lost_slot(m, f, own, mut om, holes, path_it, states, mixed, at, false) { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied, at.root) }
                             if own_moved_has(moved, all_moved, has_any_all_moved, at.root) {
                                 try { own_moved_drop_prefix(m, mut om, f, mut moved, path_it, mut all_moved, has_any_all_moved, at)? } catch { OwnIndexOverflow => fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.Dimensions) }
                             }
@@ -4095,16 +4169,16 @@ priv fn own_solve_slot_flow(
                                     own_slot_place(slot), true,
                                 )
                             {
-                                fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LinearAtExit)
+                                fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.LinearAtExit, slot)
                             }
-                            if own_hole_at_drop_slot(m, f, own, mut om.abi, holes, mut path_it, states, slot) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.HoleAtDrop) }
+                            if own_hole_at_drop_slot(m, f, own, mut om.abi, holes, mut path_it, states, slot) { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.HoleAtDrop, slot) }
                             if is_ds {
                                 if own_fork_spill_drop_bad(cfg, states, slot, false) {
-                                    fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch)
+                                    fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch, slot)
                                 }
                                 if own_slot_emptied(own, slot_flags, states, slot) {
                                     if own.slots[slot.to_u64()].needs_zero { own_defer_fail(mut mismatch, nb, bi, ii, OwnRule.SlotMismatch) }
-                                    else { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch) }
+                                    else { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.SlotMismatch, slot) }
                                 }
                             }
                             own_set_whole_slot(mut holes, mut moved, mut all_moved, has_any_all_moved, mut states, mut partial, mut unwritten, slot, ST_UNINIT)
@@ -4118,14 +4192,14 @@ priv fn own_solve_slot_flow(
                                     own_slot_place(slot), false,
                                 )
                             {
-                                fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied)
+                                fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied, slot)
                             }
                             if !own.slots[r].borrowed && own_slot_owns(slot_flags, r)
                                 && own_hole_at_drop_slot(
                                     m, f, own, mut om.abi, holes, mut path_it, states, slot,
                                 )
                             {
-                                fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.HoleAtDrop)
+                                fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.HoleAtDrop, slot)
                             }
                             own_set_whole_slot(mut holes, mut moved, mut all_moved, has_any_all_moved, mut states, mut partial, mut unwritten, slot, ST_INIT)
                             if has_lin { own_bit_clr(mut mixed, 0, r) }
@@ -4137,16 +4211,16 @@ priv fn own_solve_slot_flow(
                             let pty = compiler.place_ty(f, place)
                             if compiler.owns_buf(m, pty, mut om.abi) {
                                 if !own.slots[r].borrowed {
-                                    if has_lin && own_linear_lost_slot(m, f, own, mut om, holes, path_it, states, mixed, place, false) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied) }
+                                    if has_lin && own_linear_lost_slot(m, f, own, mut om, holes, path_it, states, mixed, place, false) { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied, place.root) }
                                     if own_replace_projected_slot(m, f, own, mut om, mut holes, path_it, states, has_unwritten && own_bit_get(unwritten, 0, r), place, bi.to_u32(), ii.to_u32())? {
                                         own_defer_fail(mut mismatch, nb, bi, ii, OwnRule.UseUninit)
                                     }
-                                } else if own_state_get(states, r) != ST_INIT { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.UseUninit) }
+                                } else if own_state_get(states, r) != ST_INIT { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.UseUninit, place.root) }
                             } else if has_lin && !own.slots[r].borrowed && own_linear_kind(om.linear_types, pty) == 2u8 {
                                 fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.Dimensions)
                             } else if has_lin && !own.slots[r].borrowed && own_linear_kind(om.linear_types, pty) == 1u8 && own_direct_path(place) {
                                 let from_empty = own_state_get(states, r) == ST_UNINIT && !own_bit_get(partial, 0, r)
-                                if own_bit_get(mixed, 0, r) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied) }
+                                if own_bit_get(mixed, 0, r) { fail own_fail_slot(f, bi.to_u32(), ii.to_u32(), OwnRule.FillOccupied, place.root) }
                                 own_fill_projected_slot(m, f, mut om, mut holes, path_it, mut states, place, bi.to_u32(), ii.to_u32())?
                                 if from_empty && own_state_get(states, r) == ST_INIT { if !has_unwritten { has_unwritten = true; unwritten = std.buf.filled<u64>(sw, 0u64); entry_unwritten = std.buf.filled<u64>(nb * sw, 0u64) }; own_bit_set(mut unwritten, 0, r) }
                             }
@@ -4217,7 +4291,7 @@ priv fn own_solve_slot_flow(
                         && !own.slots[si].borrowed && !own.slots[si].needs_zero
                         && own_has_owning_hole_slot(m, f, mut om.abi, holes, mut path_it, s32)
                     {
-                        fail own_fail(f, bi.to_u32(), ni.to_u32(), OwnRule.HoleAtReturn)
+                        fail own_fail_slot(f, bi.to_u32(), ni.to_u32(), OwnRule.HoleAtReturn, s32)
                     }
                     if !drops_ret && has_lin && slot_lin[si] == 2u8 && !own.slots[si].borrowed {
                         fail own_fail(f, bi.to_u32(), ni.to_u32(), OwnRule.Dimensions)
@@ -4225,8 +4299,8 @@ priv fn own_solve_slot_flow(
                     let must_live = own_slot_owns(slot_flags, si)
                         || (has_lin && slot_lin[si] == 1u8 && !own.slots[si].borrowed)
                     if !drops_ret && must_live {
-                        if own_state_get(states, si) != ST_INIT { fail own_fail(f, bi.to_u32(), ni.to_u32(), OwnRule.UseUninit) }
-                        if has_h || (has_unwritten && own_bit_get(unwritten, 0, si)) || own_moved_has(moved, all_moved, has_any_all_moved, s32) { fail own_fail(f, bi.to_u32(), ni.to_u32(), OwnRule.HoleAtReturn) }
+                        if own_state_get(states, si) != ST_INIT { fail own_fail_slot(f, bi.to_u32(), ni.to_u32(), OwnRule.UseUninit, s32) }
+                        if has_h || (has_unwritten && own_bit_get(unwritten, 0, si)) || own_moved_has(moved, all_moved, has_any_all_moved, s32) { fail own_fail_slot(f, bi.to_u32(), ni.to_u32(), OwnRule.HoleAtReturn, s32) }
                     }
                 }
             }

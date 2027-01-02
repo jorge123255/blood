@@ -509,6 +509,31 @@ test "drive render: an ownership gap with a reason prints the exact reason and l
     assert blood.drive_core.unsupported_detail(mute, Option<blood.Presentation>.None) == ""
 }
 
+test "drive render: a verifier ownership refusal names the local as written, and a value when the source names none" {
+    let pres = blood.Presentation { name: "demo.shrink", docs: "", locals: ["out", "__fmt0", "_", ""], slots: [], type_params: [] }
+    let some = Option<blood.Presentation>.Some { value: pres }
+    let code = blood.BIR_OWN_KILL_ASSIGNED
+    let named = blood.Unsupported { feature: blood.Feature.Ownership, site: blood.Site.Text { lo: 0, hi: 1 }, rule: blood.bir_own_rule(code, .Some(0u32)) }
+    assert blood.drive_core.unsupported_detail(named, some) == blood.bir_own_rule_text(code, "`out`")
+    // A name the compiler made up, a wildcard, an empty or missing name, or no names at all:
+    // the sentence is about "a temporary value", never about `__fmt0` or `v3`.
+    let unnamed: Vec<u32> = [1u32, 2u32, 3u32, 9u32]
+    for k in unnamed {
+        let gap = blood.Unsupported { feature: blood.Feature.Ownership, site: blood.Site.Text { lo: 0, hi: 1 }, rule: blood.bir_own_rule(code, .Some(k)) }
+        assert blood.drive_core.unsupported_detail(gap, some) == blood.bir_own_rule_text(code, "")
+    }
+    assert blood.drive_core.unsupported_detail(named, Option<blood.Presentation>.None) == blood.bir_own_rule_text(code, "")
+    assert blood.bir_own_rule_text(code, "").starts_with("a temporary value gets a new value here")
+
+    let row = blood.drive_core.diag_row_message(blood.drive_core.diag_row(blood.drive.Why.Unsupported { gap: named }, blood.drive_core.slot_names_of(some)))
+    assert row.contains("unsupported ownership: `out` gets a new value here") && row.contains("give the new value a new name (`let rest = ...`) [LenderKilled]")
+    let f = blood.drive_core.Fault.unsupported(blood.drive_core.Stage.Lower, "demo.shrink", named)
+    let h = render_fault(f, RenderFormat.Tty)
+    assert h.contains("gets a new value here") && h.contains("[LenderKilled]") && !h.contains("BIR ownership rule")
+    let j = render_fault(f, RenderFormat.Json)
+    assert rt_valid_json(j) && j.contains("\"detail\":") && j.contains("gets a new value here")
+}
+
 test "drive render: layer_step detail renders only for nested-call rule and service op needs stays scoped" {
     let want_detail = "a layer step call argument must be a parameter, earlier `let`, or closed value rather than this nested call: move the expression into a helper `fn` and call that"
     let nested_gap = blood.Unsupported {

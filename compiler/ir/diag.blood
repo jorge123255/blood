@@ -781,7 +781,10 @@ pub enum PartialGap {
     CopyOutlived,
 }
 
-priv const PARTIAL_GAP_LOCAL_SHIFT: u32 = 8
+/// Where the local an ownership gap names sits in `Unsupported.rule`, above the reason code
+/// in the low byte: `(local + 1) << GAP_LOCAL_SHIFT`, zero for none. Shared by `partial_gap_rule`
+/// and `bir_own_rule`, and read back by `ownership_gap_local`.
+priv const GAP_LOCAL_SHIFT: u32 = 8
 
 priv struct PartialGapRow { gap: PartialGap, body: str }
 
@@ -808,7 +811,7 @@ pub fn partial_gap_code(g: PartialGap) -> u32 {
 /// `rule` for a partial gap: the reason wire code (`1..=7`) in the low byte, `(local + 1) << 8`
 /// above it (callers with no local use `partial_gap_code`, leaving the upper bytes zero).
 pub fn partial_gap_rule(reason: PartialGap, local: u32) -> u32 {
-    partial_gap_code(reason) | ((local + 1u32) << PARTIAL_GAP_LOCAL_SHIFT)
+    partial_gap_code(reason) | ((local + 1u32) << GAP_LOCAL_SHIFT)
 }
 
 pub fn partial_gap_reason(rule: u32) -> Option<PartialGap> {
@@ -816,8 +819,10 @@ pub fn partial_gap_reason(rule: u32) -> Option<PartialGap> {
     if code >= 1 && code <= PARTIAL_GAPS.len { Option.Some { value: PARTIAL_GAPS[code - 1].gap } } else { Option.None }
 }
 
-pub fn partial_gap_local(rule: u32) -> Option<u32> {
-    let k = rule >> PARTIAL_GAP_LOCAL_SHIFT
+/// The `Presentation.locals` index an ownership gap names, whichever table its low byte belongs
+/// to (`PartialGap` or the BIR ownership rules).
+pub fn ownership_gap_local(rule: u32) -> Option<u32> {
+    let k = rule >> GAP_LOCAL_SHIFT
     if k == 0u32 { Option.None } else { Option.Some { value: k - 1u32 } }
 }
 
@@ -829,32 +834,96 @@ pub fn partial_gap_text(g: PartialGap, local: str) -> str {
 }
 
 /// Wire code base for `blood.prove.OwnRule` values packed into `Unsupported.rule` on
-/// `Feature.Ownership` (codes `101..=114`, disjoint from `PartialGap` `1..=7`).
+/// `Feature.Ownership`. Codes `101..=114` are the rules in declaration order and `115..=118`
+/// the `LenderKilled` cases the verifier tells apart (`blood.prove.LenderKill`), all disjoint
+/// from `PartialGap` `1..=7`. The local a refusal names rides above the low byte exactly as a
+/// partial gap's does (`GAP_LOCAL_SHIFT`), so a verdict stored before locals were carried
+/// still reads, as the same rule with no name.
 pub const BIR_OWN_RULE_BASE: u32 = 100u32
+/// `LenderKilled` where a call takes the whole lender as a `mut` argument or receiver.
+pub const BIR_OWN_KILL_MUT_ARGUMENT: u32 = 115u32
+/// `LenderKilled` where a store gives the whole lender a new value.
+pub const BIR_OWN_KILL_ASSIGNED: u32 = 116u32
+/// `LenderKilled` where the lender is freed.
+pub const BIR_OWN_KILL_FREED: u32 = 117u32
+/// `LenderKilled` where a call can run a closure that changes the lender.
+pub const BIR_OWN_KILL_CAPTURED: u32 = 118u32
 
-priv const BIR_OWN_RULES: [str; 14] = [
-    "BIR ownership rule Missing: function ownership metadata is missing",
-    "BIR ownership rule Dimensions: ownership metadata dimensions disagree with function IR",
-    "BIR ownership rule BorrowedDef: borrowed register defined by a non-borrowing op",
-    "BIR ownership rule BorrowedReturn: function returns a borrowed register as owned",
-    "BIR ownership rule HoleAtDrop: dropping a slot that still has a moved-out field",
-    "BIR ownership rule HoleAtReturn: returning while a slot still has a moved-out field",
-    "BIR ownership rule FillOccupied: storing into an already-initialized owning slot",
-    "BIR ownership rule LivenessMismatch: register liveness disagrees with ownership plan",
-    "BIR ownership rule SlotMismatch: slot state disagrees across control-flow merge",
-    "BIR ownership rule UseUninit: reading from an uninitialized or already-moved slot",
-    "BIR ownership rule BorrowedWrite: this needs to change a value that can only be read here (such as a `for` element), or to move something out of it: `.clone()` the part you need, or own the value first (`for x in move xs`, a `move` parameter, or both)",
-    "BIR ownership rule LenderKilled: the compiler can't rule out that a view is still used after the value it points into is changed, moved or freed: keep a copy instead (`.clone()`, `.to_owned()` on a `view`, `.to_vec()` on a `[T]` slice), give a temporary value its own `let`, or finish with the view first",
-    "BIR ownership rule BorrowWithoutLoan: borrowed value used without an active loan",
-    "BIR ownership rule LinearAtExit: linear value left unconsumed at function exit",
+/// One verifier refusal as a programmer reads it: `subject` (replaced by the local when the
+/// refusal names one; empty when the rule is about no one value), then `what` happened, then
+/// after a colon what to `fix`, most likely first. `rule` is the `blood.prove.OwnRule` name,
+/// printed last in brackets for searching and reports. Every fix named here is one the
+/// triggering program in `compiler/drive/own_refusal_e2e_tests.blood` compiles with; a rule no
+/// source program is known to reach says it is a compiler fault instead of guessing a fix. The
+/// one exception is `BorrowedWrite`: the earlier ownership check now refuses every program known
+/// to have reached it, so the test holds its fixes against those programs instead.
+priv struct BirOwnRow { rule: str, subject: str, what: str, fix: str }
+
+/// The ending of a rule only a broken compiler record can reach.
+priv const BIR_OWN_FAULT: str = "this is a compiler fault, not a mistake in your code: report it with this function (`blood check <symbol>` shows it alone)"
+/// The ending of a rule no known source program reaches, but whose cause could be in the source:
+/// the earlier ownership check answers for those, so reaching the verifier is a fault either way.
+priv const BIR_OWN_LATE: str = "the compiler should have accepted this or explained it sooner, so this is a compiler fault: report it with this function (`blood check <symbol>` shows it alone)"
+
+/// Single table of BIR ownership wire codes (`BIR_OWN_RULE_BASE + index + 1`, append-only) and
+/// rendered prose.
+priv const BIR_OWN_RULES: [BirOwnRow; 18] = [
+    BirOwnRow { rule: "Missing", subject: "", what: "the compiler made no ownership record for this function", fix: BIR_OWN_FAULT },
+    BirOwnRow { rule: "Dimensions", subject: "", what: "the compiler's ownership record for this function does not fit the code it generated", fix: BIR_OWN_FAULT },
+    BirOwnRow { rule: "BorrowedDef", subject: "", what: "the compiler can't follow a view through this expression, which reaches an element or field in several steps", fix: "give an inner step its own `let` first (`let first = names[0]`, `let at = k + 1`), or `.clone()` the part you need" },
+    BirOwnRow { rule: "BorrowedReturn", subject: "a temporary value", what: "is freed when this function returns, and the compiler can't rule out that the returned value still points into it", fix: "if it is a view, declare it as one (`let s: view str = ...`); give a temporary its own `let` before the call that uses it; or return an owned copy (`.to_owned()` on a `view`, `.clone()`)" },
+    BirOwnRow { rule: "HoleAtDrop", subject: "a value", what: "is freed here while a part moved out of it is unaccounted for", fix: BIR_OWN_LATE },
+    BirOwnRow { rule: "HoleAtReturn", subject: "a value", what: "still has a part moved out of it when the function returns", fix: BIR_OWN_LATE },
+    BirOwnRow { rule: "FillOccupied", subject: "a value", what: "is stored into here while the compiler can't show its old value was moved out first", fix: "swap the two in one step with `std.mem.replace(mut place, move new)` instead of taking the old value and then storing the new one" },
+    BirOwnRow { rule: "LivenessMismatch", subject: "", what: "the compiler's ownership record disagrees with its own code about which values are alive here", fix: BIR_OWN_FAULT },
+    BirOwnRow { rule: "SlotMismatch", subject: "a value", what: "is alive on one path to this point and gone on another, and the compiler has no one answer for it", fix: BIR_OWN_LATE },
+    BirOwnRow { rule: "UseUninit", subject: "a value", what: "may be used here before it is set or after it was moved, as far as the compiler can tell (a closure that captures it inside an `if` or a loop can cause this)", fix: "move the code that makes the closure into its own function, or do this line's read before that block" },
+    BirOwnRow { rule: "BorrowedWrite", subject: "a value", what: "can only be read here (such as a `for` element), but this changes it or moves something out of it", fix: "`.clone()` the part you need, or own the value first (`for x in move xs`, a `move` parameter, or both)" },
+    BirOwnRow { rule: "LenderKilled", subject: "a value", what: "is changed or moved here while the compiler can't rule out that a view into it is still in use", fix: "finish with the view before this line, or keep an owned copy instead of the view (`.to_owned()` on a `view`, `.to_vec()` on a `[T]` slice)" },
+    BirOwnRow { rule: "BorrowWithoutLoan", subject: "", what: "a view is used here with no record of the value it points into", fix: BIR_OWN_LATE },
+    BirOwnRow { rule: "LinearAtExit", subject: "a `linear` value", what: "is not consumed on every path, as far as the compiler can tell (it can lose track when a part of a `linear` value is read inside a larger expression)", fix: "read that part into its own `let` first (`let h = t.handles[0]`), or make the call in each branch of an `if` instead of choosing its argument with one" },
+    BirOwnRow { rule: "LenderKilled", subject: "a value", what: "is passed as `mut` to this call while the compiler can't rule out that a view into it is still in use", fix: "finish with the view before this call, or keep an owned copy instead of the view (`.to_owned()` on a `view`, `.to_vec()` on a `[T]` slice)" },
+    BirOwnRow { rule: "LenderKilled", subject: "a temporary value", what: "gets a new value here while the compiler can't rule out that a view into its old value is still in use (in a loop, a view kept from an earlier pass)", fix: "keep an owned copy instead of the view (`.clone()`, `.to_vec()` on a `[T]` slice), loop over the elements (`for item in items`) instead of indexing them, or give the new value a new name (`let rest = ...`)" },
+    BirOwnRow { rule: "LenderKilled", subject: "a temporary value", what: "is freed here while the compiler can't rule out that a view into it is still in use", fix: "keep an owned copy instead of the view (`.clone()`), or take what you need from the view in a `let` before the `if` or `return` that leaves the scope" },
+    BirOwnRow { rule: "LenderKilled", subject: "a value", what: "may be changed by a closure this call can run (one made earlier counts too), while the compiler can't rule out that a view into it is still in use", fix: "copy it into its own `let` before this call (`let seen = last.clone()`) and read the copy from here on, in this call's closure too" },
 ]
 
-/// Human-readable BIR ownership verifier rule text for `Unsupported.rule`, or "" when `rule`
-/// does not encode a `blood.prove.OwnRule`.
-pub fn bir_own_rule_text(rule: u32) -> str {
-    if rule > BIR_OWN_RULE_BASE && (rule - BIR_OWN_RULE_BASE).to_u64() <= BIR_OWN_RULES.len {
-        BIR_OWN_RULES[(rule - BIR_OWN_RULE_BASE - 1u32).to_u64()]
-    } else { "" }
+/// `rule` for a BIR ownership refusal: wire `code` (`101..=118`) in the low byte and, when the
+/// verifier named a local that fits the packing, `(local + 1) << 8` above it.
+pub fn bir_own_rule(code: u32, local: Option<u32>) -> u32 {
+    match local {
+        .Some(k) if k < (std.u32.MAX >> GAP_LOCAL_SHIFT) - 1u32 => code | ((k + 1u32) << GAP_LOCAL_SHIFT)
+        _ => code
+    }
+}
+
+priv fn bir_own_row(rule: u32) -> Option<u64> {
+    let code = rule & 0xffu32
+    if code > BIR_OWN_RULE_BASE && (code - BIR_OWN_RULE_BASE).to_u64() <= BIR_OWN_RULES.len {
+        .Some((code - BIR_OWN_RULE_BASE - 1u32).to_u64())
+    } else { .None }
+}
+
+priv fn bir_own_said(row: BirOwnRow, local: str) -> str {
+    if row.subject == "" { row.what.clone() } else if local == "" { "${row.subject} ${row.what}" } else { "${local} ${row.what}" }
+}
+
+/// The sentence a BIR ownership refusal prints for `Unsupported.rule`, naming `local` (the
+/// spelled local `ownership_gap_local` finds, or "" for none), or "" when `rule` does not
+/// encode a `blood.prove.OwnRule`.
+pub fn bir_own_rule_text(rule: u32, local: str) -> str {
+    let .Some(i) = bir_own_row(rule) else { return "" }
+    let row = BIR_OWN_RULES[i]
+    "${bir_own_said(row, local)}: ${row.fix} [${row.rule}]"
+}
+
+/// What a BIR ownership refusal says happened, with no local named and no fix: the words a
+/// proof that fails at link time prints, read from the same rows as `bir_own_rule_text` so the
+/// two cannot drift. "" when `rule` does not encode a `blood.prove.OwnRule`.
+pub fn bir_own_rule_what(rule: u32) -> str {
+    let .Some(i) = bir_own_row(rule) else { return "" }
+    let row = BIR_OWN_RULES[i]
+    "${bir_own_said(row, "")} [${row.rule}]"
 }
 
 /// Wire code packed into `Unsupported.rule` on `Feature.Construct { what: Construct.LayerStep }`

@@ -517,13 +517,13 @@ test "BIR OwnRule wire codes stay non-zero, disjoint from PartialGap, and render
         let code = blood.prove.own_rule_code(r)
         assert code > blood.BIR_OWN_RULE_BASE
         assert blood.partial_gap_reason(code) is Option.None
-        let text = blood.bir_own_rule_text(code)
-        assert text != "" && text.contains("BIR ownership rule ")
+        let text = blood.bir_own_rule_text(code, "")
+        assert text != "" && text.ends_with("]") && !text.contains("BIR ownership rule")
         let gap = blood.Unsupported { feature: blood.Feature.Ownership, site: blood.Site.Expr { id: 7u32 }, rule: code }
         assert blood.drive_core.unsupported_detail(gap, Option<blood.Presentation>.None) == text
     }
-    assert blood.bir_own_rule_text(blood.prove.own_rule_code(blood.prove.OwnRule.HoleAtDrop)).contains("HoleAtDrop")
-    assert blood.bir_own_rule_text(0u32) == ""
+    assert blood.bir_own_rule_text(blood.prove.own_rule_code(blood.prove.OwnRule.HoleAtDrop), "").ends_with(" [HoleAtDrop]")
+    assert blood.bir_own_rule_text(0u32, "") == ""
 }
 
 priv fn check_k2_close_fault_tag(err: blood.drive.CloseFault) -> str {

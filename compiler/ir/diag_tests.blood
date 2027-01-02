@@ -148,7 +148,7 @@ test "worker_violation_fix omits internal ticket ids from user-facing fix text" 
     assert diag_fix(det_layer_diag).contains("state `count`")
     for row in PARTIAL_GAPS {
         let rule = partial_gap_rule(row.gap, 4u32)
-        assert partial_gap_local(rule) == Option.Some(4u32) && partial_gap_text(row.gap, "x") == "x: ${row.body}"
+        assert ownership_gap_local(rule) == Option.Some(4u32) && partial_gap_text(row.gap, "x") == "x: ${row.body}"
         assert match partial_gap_reason(rule) { Option.Some(g) => partial_gap_code(g) == partial_gap_code(row.gap), Option.None => false }
     }
     assert partial_gap_reason(0u32) is Option.None && partial_gap_reason(99u32) is Option.None
@@ -266,15 +266,59 @@ test "partial_gap_code and partial_gap_rule round-trip all 7 PartialGap variants
     let locals: Vec<u32> = [0u32, 7u32]
     for (gap, code) in cases {
         assert partial_gap_code(gap) == code
-        assert partial_gap_local(code) is Option.None
+        assert ownership_gap_local(code) is Option.None
         assert match partial_gap_reason(code) { Option.Some(g) => partial_gap_code(g) == code, Option.None => false }
         for k in locals {
             let rule = partial_gap_rule(gap, k)
             assert rule == (code | ((k + 1u32) << 8u32))
-            assert partial_gap_local(rule) == Option.Some(k)
+            assert ownership_gap_local(rule) == Option.Some(k)
             assert match partial_gap_reason(rule) { Option.Some(g) => partial_gap_code(g) == code, Option.None => false }
         }
     }
+}
+
+test "bir_own_rule packs a local above all 18 BIR ownership codes, and each sentence names it, its fix and its rule" {
+    // (code, rule name, whether the sentence is about one value, whether it names a fix)
+    let rows: Vec<(u32, str, bool, bool)> = [
+        (101u32, "Missing", false, false), (102u32, "Dimensions", false, false), (103u32, "BorrowedDef", false, true),
+        (104u32, "BorrowedReturn", true, true), (105u32, "HoleAtDrop", true, false), (106u32, "HoleAtReturn", true, false),
+        (107u32, "FillOccupied", true, true), (108u32, "LivenessMismatch", false, false), (109u32, "SlotMismatch", true, false),
+        (110u32, "UseUninit", true, true), (111u32, "BorrowedWrite", true, true), (112u32, "LenderKilled", true, true),
+        (113u32, "BorrowWithoutLoan", false, false), (114u32, "LinearAtExit", true, true),
+        (BIR_OWN_KILL_MUT_ARGUMENT, "LenderKilled", true, true), (BIR_OWN_KILL_ASSIGNED, "LenderKilled", true, true),
+        (BIR_OWN_KILL_FREED, "LenderKilled", true, true), (BIR_OWN_KILL_CAPTURED, "LenderKilled", true, true),
+    ]
+    assert rows.len() == BIR_OWN_RULES.len
+    for i in 0..rows.len() {
+        let (code, name, about_value, fixable) = rows[i]
+        assert code == BIR_OWN_RULE_BASE + i.to_u32() + 1u32 && BIR_OWN_RULES[i].rule == name
+        assert partial_gap_reason(code) is Option.None
+        // No local: the code alone, as a verdict stored before locals were carried holds it.
+        assert bir_own_rule(code, Option.None) == code && ownership_gap_local(code) is Option.None
+        let bare = bir_own_rule_text(code, "")
+        assert bare.ends_with(" [$name]") && bare.contains(": ") && !bare.contains("BIR ownership rule")
+        // A rule with no fix to name owns up to a compiler fault and asks for a report.
+        assert bare.contains("this is a compiler fault") == !fixable
+        assert bare.contains("report it with this function (`blood check <symbol>` shows it alone)") == !fixable
+        let rule = bir_own_rule(code, Option.Some(6u32))
+        assert rule == (code | (7u32 << 8u32)) && ownership_gap_local(rule) == Option.Some(6u32)
+        let named = bir_own_rule_text(rule, "`cur`")
+        assert named.starts_with("`cur` ") == about_value
+        if !about_value { assert named == bare }
+        // Link time prints the same words with no name and no fix.
+        let what = bir_own_rule_what(rule)
+        assert bare == std.text.replace(what, " [$name]", ": ${BIR_OWN_RULES[i].fix} [$name]")
+    }
+    // A local too large for the packing is dropped, never wrapped into another code.
+    assert bir_own_rule(112u32, Option.Some(std.u32.MAX)) == 112u32
+    assert bir_own_rule_text(0u32, "") == "" && bir_own_rule_text(BIR_OWN_RULE_BASE, "") == ""
+    assert bir_own_rule_text(BIR_OWN_RULE_BASE + 19u32, "") == "" && bir_own_rule_text(std.u32.MAX, "") == ""
+    assert bir_own_rule_what(7u32) == ""
+    // The whole sentence, once per shape: named, unnamed, and about no value.
+    assert bir_own_rule_text(BIR_OWN_KILL_ASSIGNED, "`out`") == "`out` gets a new value here while the compiler can't rule out that a view into its old value is still in use (in a loop, a view kept from an earlier pass): keep an owned copy instead of the view (`.clone()`, `.to_vec()` on a `[T]` slice), loop over the elements (`for item in items`) instead of indexing them, or give the new value a new name (`let rest = ...`) [LenderKilled]"
+    assert bir_own_rule_text(BIR_OWN_KILL_FREED, "") == "a temporary value is freed here while the compiler can't rule out that a view into it is still in use: keep an owned copy instead of the view (`.clone()`), or take what you need from the view in a `let` before the `if` or `return` that leaves the scope [LenderKilled]"
+    assert bir_own_rule_text(108u32, "`x`") == "the compiler's ownership record disagrees with its own code about which values are alive here: this is a compiler fault, not a mistake in your code: report it with this function (`blood check <symbol>` shows it alone) [LivenessMismatch]"
+    assert bir_own_rule_what(BIR_OWN_KILL_MUT_ARGUMENT) == "a value is passed as `mut` to this call while the compiler can't rule out that a view into it is still in use [LenderKilled]"
 }
 
 priv fn diag_unpack_malformed<T: bind.Pack>(bytes: [u8]) -> bool {

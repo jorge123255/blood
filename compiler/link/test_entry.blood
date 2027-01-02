@@ -672,8 +672,8 @@ pub fn dispatch_verified(types: Vec<compiler.BirTypeNode>, f: compiler.BirFuncti
         let vm = blood.prove.VerifiedModule.new_prepack(m)?
         vm.check_unit(f)?
     } catch {
-        blood.prove.BirFault { kind: blood.prove.VerifyKind.Ownership { rule }, origin, .. } =>
-            fail blood.Unsupported { feature: blood.Feature.Ownership, site: blood.prove.origin_site(origin), rule: blood.prove.own_rule_code(rule) }
+        blood.prove.BirFault { kind: blood.prove.VerifyKind.Ownership { rule, about }, origin, .. } =>
+            fail blood.Unsupported { feature: blood.Feature.Ownership, site: blood.prove.origin_site(origin), rule: blood.prove.own_gap_rule(rule, about) }
         blood.prove.BirFault { origin, .. } =>
             fail blood.Unsupported { feature: blood.Feature.Construct { what: blood.Construct.Malformed }, site: blood.prove.origin_site(origin) }
     }
