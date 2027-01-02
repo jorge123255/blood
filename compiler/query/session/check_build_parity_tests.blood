@@ -334,8 +334,8 @@ priv fn cbp_lender_src(needs: str, tail: str) -> str {
 }
 
 /// The first fault of a workspace check (what `blood check` runs) and of the link close of
-/// `t.main`, each asserted to be the BIR ownership rule `LenderKilled` raised on `t.judge` while
-/// lowering.
+/// `t.main`, each asserted to be the BIR ownership rule `LenderKilled`, in its case of a local
+/// given a new value, raised on `t.judge` while lowering.
 priv fn cbp_assert_lender_killed(pkgs: Vec<(str, blood.PkgMeta)>, src: str, mode: CacheMode)
     needs { std.sys.Fs, std.sys.Process, std.test.Asserts }
     fails {
@@ -344,13 +344,12 @@ priv fn cbp_assert_lender_killed(pkgs: Vec<(str, blood.PkgMeta)>, src: str, mode
     }
 {
     let units: Vec<(str, str, str)> = [("t/main.blood", "t", src.clone())]
-    let rule = blood.prove.own_rule_code(blood.prove.OwnRule.LenderKilled)
     let roots: Vec<(Option<blood_core.Phase>, str)> = [(.None, "/cbp-cache-check"), (.Some(.Link), "/cbp-cache-build")]
     for (phase, cache) in roots {
         let fault = cbp_first(cbp_faults(pkgs, units, "t:t.main", phase, cache, mode)?) ?? fail NotFound {}
         assert blood.drive_core.stage_name(fault.stage) == "lower"
         assert fault.item.ends_with("t.judge")
-        assert fault.why is .Unsupported { gap } && gap.feature is .Ownership && gap.rule == rule
+        assert fault.why is .Unsupported { gap } && gap.feature is .Ownership && (gap.rule & 0xFF) == blood.BIR_OWN_KILL_ASSIGNED
     }
 }
 
