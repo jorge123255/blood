@@ -51,7 +51,7 @@ priv fn legacy_bir_op_operands(op: compiler.BirOp) -> Vec<compiler.OpOperand> {
         | .BufTruncate { place, .. } | .BufDropFrom { place, .. } | .SliceLen { place, .. }
         | .BufGrowU8 { place, .. } | .BufCopyBytes { place, .. } | .BufStrView { place, .. }
         | .AtomicAddr { place, .. } | .LendPlace { place, .. } | .RtBindBorrow { place, .. }
-        | .CryptoSha256Blocks { state: place, .. } | .CryptoAesCtrXor { dst: place, .. } | .CryptoGhashBlocks { tag: place, .. } | .CryptoSha512Blocks { state: place, .. } | .CryptoSha1Blocks { state: place, .. } => legacy_push_place(mut out, place)
+        | .CryptoSha256Blocks { state: place, .. } | .CryptoAesCtrXor { dst: place, .. } | .CryptoAesEcbDecrypt { dst: place, .. } | .CryptoGhashBlocks { tag: place, .. } | .CryptoSha512Blocks { state: place, .. } | .CryptoSha1Blocks { state: place, .. } => legacy_push_place(mut out, place)
         .SwapPlaces { a, b } => { legacy_push_place(mut out, a); legacy_push_place(mut out, b) }
         .AtomicLoad { target, .. } | .AtomicStore { target, .. }
         | .AtomicRmw { target, .. } | .AtomicCmpXchg { target, .. } => match target {
@@ -343,6 +343,7 @@ priv fn legacy_map_ids(bir_op: compiler.BirOp, maps: compiler.BirIdMap) -> compi
         .VolatileLoad { dst, addr, width } => .VolatileLoad { dst: compiler.mapped_id(maps.regs, dst), addr: compiler.mapped_id(maps.regs, addr), width }
         .VolatileStore { addr, val, width } => .VolatileStore { addr: compiler.mapped_id(maps.regs, addr), val: compiler.mapped_id(maps.regs, val), width }
         .Fork { step } => .Fork { step: legacy_mapped_fork(maps, step) }
+        .CryptoAesEcbDecrypt { dst_ok, dst, rk, src, bounds } => .CryptoAesEcbDecrypt { dst_ok: compiler.mapped_id(maps.regs, dst_ok), dst: legacy_mapped_place(maps, dst), rk: compiler.mapped_id(maps.regs, rk), src: compiler.mapped_id(maps.regs, src), bounds }
     }
 }
 
@@ -567,6 +568,7 @@ priv fn all_bir_op_fixtures() -> Vec<compiler.BirOp> {
         compiler.BirOp.RtSlicePtr { dst: 1, src: 2 },
         compiler.BirOp.Crc32Ieee { dst: 1, crc: 2, data: 3 },
         compiler.BirOp.CryptoAesCtrXor { dst_ok: 1, dst: compiler.BirPlace { root: 0, projections: [] }, rk: 2, iv_ctr: 3, src: 4, bounds: .Checked },
+        compiler.BirOp.CryptoAesEcbDecrypt { dst_ok: 1, dst: compiler.BirPlace { root: 0, projections: [] }, rk: 2, src: 3, bounds: .Checked },
         compiler.BirOp.CryptoGhashBlocks { dst_ok: 1, tag: compiler.BirPlace { root: 0, projections: [] }, h: 2, blocks: 3, bounds: .Checked },
         compiler.BirOp.CryptoSha512Blocks { dst_ok: 1, state: compiler.BirPlace { root: 0, projections: [] }, blocks: 2, bounds: .Checked },
         compiler.BirOp.CryptoSha1Blocks { dst_ok: 1, state: compiler.BirPlace { root: 0, projections: [] }, blocks: 2, bounds: .Checked },

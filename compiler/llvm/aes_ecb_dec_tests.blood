@@ -1,0 +1,321 @@
+/// LLVM lowering & Clang verification tests for `CryptoAesEcbDecrypt`
+/// (`@intrinsic("try_crypto_aes_ecb_decrypt")`).
+namespace compiler;
+
+/// Which hardware AES ops [[aes_ecb_dec_probe_wire]] puts in its function.
+@derive(Copy, Eq)
+priv enum AesEcbDecProbe {
+    /// One `CryptoAesEcbDecrypt`.
+    DecryptOnly
+    /// One `CryptoAesEcbDecrypt` followed by a `CryptoAesCtrXor` over the same buffers.
+    WithCtr
+}
+
+/// A one-function module `(mut dst: [u8], rk: [u8], src: [u8], iv: [u8]) -> bool` holding one
+/// `CryptoAesEcbDecrypt`, followed by a `CryptoAesCtrXor` over the same buffers when `ops` asks
+/// for the pair (the two share their probe and attribute rows).
+priv fn aes_ecb_dec_probe_wire(target: str, ops: AesEcbDecProbe) -> BirWire {
+    let m = empty_module()
+    // 0: bool, 1: u8, 2: [u8]
+    m.types = [
+        BirTypeNode.Bool,
+        ty_scalar(BirScalar.U8),
+        BirTypeNode.Slice { elem: 1 },
+    ]
+    let params: Vec<BirParam> = [
+        BirParam { name: "dst", slot: 0, ty: 2, convention: ParamConvention.Inout },
+        BirParam { name: "rk", slot: 1, ty: 2, convention: ParamConvention.Read },
+        BirParam { name: "src", slot: 2, ty: 2, convention: ParamConvention.Read },
+        BirParam { name: "iv", slot: 3, ty: 2, convention: ParamConvention.Read },
+    ]
+    let slots: Vec<BirSlot> = [
+        BirSlot { id: 0, name: "dst", ty: 2, kind: BirSlotKind.ParamInout },
+        BirSlot { id: 1, name: "rk", ty: 2, kind: BirSlotKind.ParamBorrow },
+        BirSlot { id: 2, name: "src", ty: 2, kind: BirSlotKind.ParamBorrow },
+        BirSlot { id: 3, name: "iv", ty: 2, kind: BirSlotKind.ParamBorrow },
+    ]
+    let regs: Vec<u32> = [2, 2, 2, 0, 0, 0]
+    let insts: Vec<BirInst> = [
+        ir_probe_copy_load(0, BirPlace { root: 1, projections: [] }),
+        ir_probe_copy_load(1, BirPlace { root: 2, projections: [] }),
+        ir_probe_copy_load(2, BirPlace { root: 3, projections: [] }),
+        ir_probe_inst(BirOp.CryptoAesEcbDecrypt { dst_ok: 3, dst: BirPlace { root: 0, projections: [] }, rk: 0, src: 1, bounds: Bounds.Checked }),
+    ]
+    let ret_reg: u32 = if ops == .WithCtr {
+        insts.push(ir_probe_inst(BirOp.CryptoAesCtrXor { dst_ok: 4, dst: BirPlace { root: 0, projections: [] }, rk: 0, iv_ctr: 2, src: 1, bounds: Bounds.Checked }))
+        insts.push(ir_probe_inst(BirOp.Binary { dst: 5, operand_ty: 0, op: BirBinOp.BitAnd, lhs: 3, rhs: 4 }))
+        5
+    } else { 3 }
+    let proc = ir_probe_fn(0, params, slots, 0, regs, insts, ret_reg)
+    m.refs = [tcallee(0xAED0)]
+    m.functions.push(BirFunctionEntry { def: 0, function: proc })
+    BirWire { target: target.clone(), entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
+}
+
+test "clang lowers CryptoAesEcbDecrypt across x86-64, aarch64, windows, and wasm32" {
+    provide { std.os.Libc } {
+        let cc = ir_judge_cc()
+        assert cc != ""
+
+        // x86-64 Linux: CPUID-guarded AES-NI (#4), Equivalent Inverse Cipher, wiped key slot.
+        let u_x64 = ir_probe_unit(aes_ecb_dec_probe_wire("x86_64-unknown-linux-gnu", .DecryptOnly), [])?
+        u_x64.simd_isa = SimdIsa.X86Avx2
+        let ir_x64 = emit_fn_unit(u_x64)?
+        assert ir_x64.contains("attributes #4 = { nounwind \"target-features\"=\"+aes\" }")
+        assert ir_x64.contains("@llvm.x86.aesni.aesdec(") && ir_x64.contains("@llvm.x86.aesni.aesdeclast(") && ir_x64.contains("@llvm.x86.aesni.aesimc(")
+        assert ir_x64.contains("define internal fastcc i1 @__blood_try_aes_ecb_dec(") && ir_x64.contains("call fastcc i1 @__blood_has_aesni()")
+        assert ir_x64.contains("define internal fastcc void @__blood_aes_ecb_dec_x86(ptr %dst, ptr noalias readonly %rk, i64 %rounds, ptr readonly %src, i64 %nblocks) nofree nosync #4 {")
+        assert ir_x64.contains("%dk = alloca [15 x <2 x i64>], align 16")
+        assert std.text.count(ir_x64, "store volatile <2 x i64> zeroinitializer, ptr %wp_") == 15
+        // Eight blocks are in flight in the wide loop, one in the tail loop.
+        assert std.text.count(ir_x64, "@llvm.x86.aesni.aesdec(<2 x i64> %x_") == 8 && std.text.count(ir_x64, "@llvm.x86.aesni.aesdec(<2 x i64> %y,") == 1
+        // Alone, the op brings no AES-CTR helper and none of its declarations.
+        assert !ir_x64.contains("@__blood_aes_ctr_") && !ir_x64.contains("@llvm.bswap.i32") && !ir_x64.contains("aesenc")
+        let asm_x64 = simd_compile_asm(cc, "aesdec_x64", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], ir_x64.clone())?
+        assert asm_x64.contains("aesdec") && asm_x64.contains("aesdeclast") && asm_x64.contains("aesimc") && asm_x64.contains("cpuid")
+        assert !asm_x64.contains("aesenc")
+        let _ = simd_compile_asm(cc, "aesdec_x64_o0", "x86_64-unknown-linux-gnu", ["-O0", "-march=x86-64-v3"], ir_x64)?
+
+        // Generic x86-64 (no -maes): compiles cleanly with the AES instructions isolated in #4.
+        let u_gen = ir_probe_unit(aes_ecb_dec_probe_wire("x86_64-unknown-linux-gnu", .DecryptOnly), [])?
+        u_gen.simd_isa = SimdIsa.Generic
+        let asm_gen = simd_compile_asm(cc, "aesdec_gen", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64"], emit_fn_unit(u_gen)?)?
+        assert asm_gen.contains("aesdec") && !asm_gen.contains("vaesdec")
+
+        // x86-64 Windows MSVC.
+        let u_xw = ir_probe_unit(aes_ecb_dec_probe_wire("x86_64-pc-windows-msvc", .DecryptOnly), [])?
+        let _ = simd_compile_asm(cc, "aesdec_xw", "x86_64-pc-windows-msvc", ["-O3"], emit_fn_unit(u_xw)?)?
+
+        // Apple Silicon arm64 (NeonCrypto): a direct call, one #3 (+aes), no runtime probe.
+        let u_mac = ir_probe_unit(aes_ecb_dec_probe_wire("aarch64-apple-darwin", .DecryptOnly), [])?
+        u_mac.simd_isa = SimdIsa.NeonCrypto
+        let ir_mac = emit_fn_unit(u_mac)?
+        assert !ir_mac.contains("getauxval") && !ir_mac.contains("attributes #4") && !ir_mac.contains("@__blood_try_aes_ecb_dec")
+        assert std.text.count(ir_mac, "attributes #3 =") == 1
+        assert ir_mac.contains("@llvm.aarch64.crypto.aesd(") && ir_mac.contains("@llvm.aarch64.crypto.aesimc(") && !ir_mac.contains("@llvm.aarch64.crypto.aese")
+        assert ir_mac.contains("call fastcc void @__blood_aes_ecb_dec_arm(") && ir_mac.contains("%dk = alloca [15 x <16 x i8>], align 16")
+        assert std.text.count(ir_mac, "store volatile <16 x i8> zeroinitializer, ptr %wp_") == 15
+        let asm_mac = simd_compile_asm(cc, "aesdec_mac", "aarch64-apple-darwin", ["-O3"], ir_mac.clone())?
+        assert asm_mac.contains("aesd") && asm_mac.contains("aesimc") && !asm_mac.contains("aese")
+        let _ = simd_compile_asm(cc, "aesdec_mac_o0", "aarch64-apple-darwin", ["-O0"], ir_mac)?
+
+        // Apple arm64 without NeonCrypto has no probe to ask: false, no helper.
+        let u_mac_plain = ir_probe_unit(aes_ecb_dec_probe_wire("aarch64-apple-darwin", .DecryptOnly), [])?
+        u_mac_plain.simd_isa = SimdIsa.Neon
+        let ir_mac_plain = emit_fn_unit(u_mac_plain)?
+        assert !ir_mac_plain.contains("@__blood_aes_ecb_dec_") && std.text.count(ir_mac_plain, "= or i1 false, false") == 1
+
+        // AArch64 Linux without NeonCrypto: getauxval(AT_HWCAP) HWCAP_AES (8).
+        let u_al = ir_probe_unit(aes_ecb_dec_probe_wire("aarch64-unknown-linux-gnu", .DecryptOnly), [])?
+        u_al.simd_isa = SimdIsa.Neon
+        let ir_al = emit_fn_unit(u_al)?
+        assert ir_al.contains("@__blood_hwcap_aes") && ir_al.contains("call fastcc i1 @__blood_has_hwcap_aes()") && ir_al.contains("@__blood_try_aes_ecb_dec")
+        assert std.text.count(ir_al, "declare i64 @getauxval") == 1
+        let asm_al = simd_compile_asm(cc, "aesdec_al", "aarch64-unknown-linux-gnu", ["-O3"], ir_al)?
+        assert asm_al.contains("aesd") && asm_al.contains("aesimc")
+
+        // AArch64 Windows without NeonCrypto: IsProcessorFeaturePresent(30).
+        let u_aw = ir_probe_unit(aes_ecb_dec_probe_wire("aarch64-pc-windows-msvc", .DecryptOnly), [])?
+        u_aw.simd_isa = SimdIsa.Neon
+        let ir_aw = emit_fn_unit(u_aw)?
+        assert ir_aw.contains("@IsProcessorFeaturePresent") && ir_aw.contains("@__blood_try_aes_ecb_dec")
+        let _ = simd_compile_asm(cc, "aesdec_aw", "aarch64-pc-windows-msvc", ["-O3"], ir_aw)?
+
+        // Wasm32: returns false without emitting #3/#4 or any hardware helper.
+        let u_w = ir_probe_unit(aes_ecb_dec_probe_wire("wasm32-unknown-unknown", .DecryptOnly), [])?
+        let ir_w = emit_fn_unit(u_w)?
+        // The fallback must still check the buffers, but has no AES rounds to select.
+        assert ir_w.contains("%ad_bad_") && !ir_w.contains("%ad_nr_") && !ir_w.contains("%ad_nb_")
+        assert !ir_w.contains("attributes #3") && !ir_w.contains("attributes #4") && !ir_w.contains("@__blood_aes_")
+        assert std.text.count(ir_w, "= or i1 false, false") == 1
+        let _ = simd_compile_asm(cc, "aesdec_w", "wasm32-unknown-unknown", ["-O3"], ir_w)?
+
+        // LocateMode.Profile on direct ARM64 dispatch must not emit `:, !dbg` on labels.
+        let wp = aes_ecb_dec_probe_wire("aarch64-apple-darwin", .DecryptOnly)
+        wp.module.functions[0].function.blocks[0].insts[3].origin = Option.Some(0u32)
+        let up = ir_probe_unit(wp, [])?
+        up.simd_isa = SimdIsa.NeonCrypto
+        up.locate = LocateMode.Profile
+        up.source = Option.Some(UnitSource { file: "std/crypto/aes.blood", name: "std.crypto.aes_dec_probe", line: 10u32, expr_locs: [SourceLineCol { line: 14u32, col: 5u32 }] })
+        let ir_prof = emit_fn_unit(up)?
+        assert ir_prof.contains("ad_go_") && ir_prof.contains("!dbg !") && !ir_prof.contains(":, !dbg")
+        let _ = simd_compile_asm(cc, "aesdec_prof", "aarch64-apple-darwin", ["-O3"], ir_prof)?
+    }
+}
+
+test "CryptoAesEcbDecrypt shares the AES-CTR probe and attribute rows and honours disabled AES" {
+    provide { std.os.Libc } {
+        let cc = ir_judge_cc()
+        assert cc != ""
+
+        // Both AES ops in one function: one probe, one probe flag, one #4.
+        let u_both = ir_probe_unit(aes_ecb_dec_probe_wire("x86_64-unknown-linux-gnu", .WithCtr), [])?
+        u_both.simd_isa = SimdIsa.Generic
+        let ir_both = emit_fn_unit(u_both)?
+        assert ir_both.contains("@__blood_aes_ctr_x86") && ir_both.contains("@__blood_aes_ecb_dec_x86")
+        assert std.text.count(ir_both, "define internal fastcc i1 @__blood_has_aesni()") == 1
+        assert std.text.count(ir_both, "@__blood_cpuid_aesni = internal global i8 0") == 1
+        assert std.text.count(ir_both, "attributes #4 =") == 1
+        let asm_both = simd_compile_asm(cc, "aesdec_both", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64"], ir_both)?
+        assert asm_both.contains("aesenc") && asm_both.contains("aesdec")
+
+        let u_arm = ir_probe_unit(aes_ecb_dec_probe_wire("aarch64-unknown-linux-gnu", .WithCtr), [])?
+        u_arm.simd_isa = SimdIsa.Neon
+        let ir_arm = emit_fn_unit(u_arm)?
+        assert std.text.count(ir_arm, "attributes #3 =") == 1 && std.text.count(ir_arm, "@__blood_hwcap_aes = internal global i8 0") == 1
+        assert std.text.count(ir_arm, "declare <16 x i8> @llvm.aarch64.crypto.aesimc(") == 1
+        let _ = simd_compile_asm(cc, "aesdec_both_arm", "aarch64-unknown-linux-gnu", ["-O3"], ir_arm)?
+
+        // Masked target attributes reach #4 unchanged.
+        let uh = ir_probe_unit(aes_ecb_dec_probe_wire("x86_64-unknown-linux-gnu", .DecryptOnly), [])?
+        uh.simd_isa = SimdIsa.Generic
+        uh.target_attrs = TargetCpuAttrs { cpu: "haswell", features: "-avx" }
+        let ir_h = emit_fn_unit(uh)?
+        assert ir_h.contains("attributes #4 = { nounwind \"target-cpu\"=\"haswell\" \"target-features\"=\"-avx,+aes\" }")
+        let asm_h = simd_compile_asm(cc, "aesdec_haswell_masked", "x86_64-unknown-linux-gnu", ["-O3", "-march=haswell"], ir_h)?
+        assert !asm_h.contains("vaesdec") && asm_h.contains("aesdec")
+
+        // Disabled AES or its SIMD base on either architecture: bounds checks only, false.
+        for f in ["-aes", "-crypto", "+nocrypto", "-sse2", "-sse2,+aes", "+aes,-aes"] {
+            let u = ir_probe_unit(aes_ecb_dec_probe_wire("x86_64-unknown-linux-gnu", .DecryptOnly), [])?
+            u.simd_isa = .X86Avx2
+            u.target_attrs = TargetCpuAttrs { cpu: "", features: f.clone() }
+            let ir = emit_fn_unit(u)?
+            assert !ir.contains("@__blood_aes_ecb_dec_") && !ir.contains("@__blood_has_aesni") && !ir.contains("attributes #4")
+            assert ir.contains("%ad_bad_") && std.text.count(ir, "= or i1 false, false") == 1
+        }
+        for f in ["-aes,+aes", "-crypto,+crypto"] {
+            let u = ir_probe_unit(aes_ecb_dec_probe_wire("x86_64-unknown-linux-gnu", .DecryptOnly), [])?
+            u.simd_isa = .X86Avx2
+            u.target_attrs = TargetCpuAttrs { cpu: "", features: f.clone() }
+            assert emit_fn_unit(u)?.contains("@__blood_aes_ecb_dec_x86")
+        }
+        let u_arm_off = ir_probe_unit(aes_ecb_dec_probe_wire("aarch64-unknown-linux-gnu", .DecryptOnly), [])?
+        u_arm_off.simd_isa = .Neon
+        u_arm_off.target_attrs = TargetCpuAttrs { cpu: "", features: "-aes" }
+        let ir_arm_off = emit_fn_unit(u_arm_off)?
+        assert !ir_arm_off.contains("@__blood_aes_ecb_dec_") && !ir_arm_off.contains("attributes #3") && !ir_arm_off.contains("getauxval")
+
+        // Compile-time evaluation (monotonic contracts) keeps the checks and answers false.
+        let u_ct = fixture_unit_input(aes_ecb_dec_probe_wire("x86_64-unknown-linux-gnu", .DecryptOnly), 0, StepCount.Shared, false)?
+        u_ct.monotonic_contracts = true
+        let ir_ct = emit_fn_unit(u_ct)?
+        assert !ir_ct.contains("@__blood_try_aes_ecb_dec") && !ir_ct.contains("@__blood_aes_ecb_dec_") && !ir_ct.contains("attributes #4")
+        assert ir_ct.contains("%ad_bad_") && std.text.count(ir_ct, "= or i1 false, false") == 1
+        let _ = simd_compile_asm(cc, "aesdec_comptime_off", "x86_64-unknown-linux-gnu", ["-O0"], ir_ct)?
+    }
+}
+
+test "emit_crypto_aes_ecb_decrypt accepts AES-192 (208 bytes) and declares bounds trap under unchecked_bounds" {
+    let u = ir_probe_unit(aes_ecb_dec_probe_wire("x86_64-unknown-linux-gnu", .DecryptOnly), [])?
+    let ir = emit_fn_unit(u)?
+    assert ir.contains("icmp eq i64 %ad_rkl_") && ir.contains(", 176") && ir.contains(", 208") && ir.contains(", 240")
+    assert ir.contains("lshr i64 %ad_rkl_") && ir.contains("lshr i64 %ad_sl_")
+    // The destination must hold the source: `dst.len < src.len` traps.
+    assert ir.contains("%ad_db_") && ir.contains("%ad_bad_")
+    let wu = aes_ecb_dec_probe_wire("x86_64-unknown-linux-gnu", .DecryptOnly)
+    wu.unchecked_bounds = true
+    let uu = ir_probe_unit(wu, [])?
+    let iru = emit_fn_unit(uu)?
+    let needed = needed_unit_rt_syms(uu.function, StepCount.Off, true, uu.types, uu.enums)
+    assert needed.contains("@__blood_trap_bounds_check")
+    assert iru.contains("@__blood_trap_bounds_check")
+    assert check_unit_rt_missing(uu.function, StepCount.Off, true, uu.types, uu.enums, Set.new()) is Option.Some { .. }
+}
+
+test "clang native AES block decryption (128/192/256, in-place, every tail length) matches FIPS 197 and a reference cipher" {
+    provide { std.os.Libc } {
+        let cc = ir_judge_cc()
+        assert cc != ""
+        if !std.os.macos() && !std.os.linux() { return }
+        let ucmd = std.sys.command("uname")
+        std.sys.arg(mut ucmd, "-m")
+        let ures = provide { std.sys.SystemProcess } { std.sys.Process.run_status(ucmd)? }
+        let arch = ures.stdout.trim()
+        let is_mac_arm = std.os.macos() && arch == "arm64"
+        let is_lin_x64 = std.os.linux() && arch == "x86_64"
+        if !is_mac_arm && !is_lin_x64 { return }
+        let triple = if is_mac_arm { "aarch64-apple-darwin" } else { "x86_64-unknown-linux-gnu" }
+        let u = ir_probe_unit(aes_ecb_dec_probe_wire(triple, .DecryptOnly), [])?
+        u.simd_isa = if is_mac_arm { SimdIsa.NeonCrypto } else { SimdIsa.X86Avx2 }
+        let ir = std.text.replace(emit_fn_unit(u)?, " = external hidden constant i8", " = internal constant i8 0")
+        let dec_sym = if is_mac_arm { "@__blood_aes_ecb_dec_arm" } else { "@__blood_aes_ecb_dec_x86" }
+        ir.push("\ndefine void @test_aes_ecb_dec(ptr %d, ptr %rk, i64 %r, ptr %s, i64 %nb) {\n  call fastcc void ${dec_sym}(ptr %d, ptr %rk, i64 %r, ptr %s, i64 %nb)\n  ret void\n}\n")
+        // The runtime-probed dispatcher exists only where availability is asked at run time.
+        if is_lin_x64 {
+            ir.push("define i32 @test_try_aes_ecb_dec(ptr %d, ptr %rk, i64 %r, ptr %s, i64 %nb) {\n  %ok = call fastcc i1 @__blood_try_aes_ecb_dec(ptr %d, ptr %rk, i64 %r, ptr %s, i64 %nb)\n  %z = zext i1 %ok to i32\n  ret i32 %z\n}\n")
+        }
+        let c: str = ""
+        c.push("#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n")
+        // The unoptimized probe function keeps its trap edges, so `-O0` links need their targets.
+        c.push("uint64_t __blood_buf_empty = 0;\nvoid __blood_trap_bounds_check(void) { __builtin_trap(); }\nvoid __blood_trap_bounds(void) { __builtin_trap(); }\n")
+        c.push("extern void test_aes_ecb_dec(uint8_t*, const uint8_t*, uint64_t, const uint8_t*, uint64_t);\n")
+        c.push("#if defined(__x86_64__)\nextern int test_try_aes_ecb_dec(uint8_t*, const uint8_t*, uint64_t, const uint8_t*, uint64_t);\n#endif\n")
+        c.push("static uint8_t SB[256];\nstatic uint8_t rl8(uint8_t x, int s){return (uint8_t)((x<<s)|(x>>(8-s)));}\n")
+        c.push("static uint8_t xt(uint8_t x){return (uint8_t)((x<<1)^((x&0x80)?0x1b:0));}\n")
+        c.push("static void init_sb(void){uint8_t p=1,q=1;do{p^=xt(p);q^=q<<1;q^=q<<2;q^=q<<4;q^=(q&0x80)?0x09:0;SB[p]=(uint8_t)(q^rl8(q,1)^rl8(q,2)^rl8(q,3)^rl8(q,4)^0x63);}while(p!=1);SB[0]=0x63;}\n")
+        // FIPS 197 section 5.1 Cipher over `nr + 1` round keys, the oracle the decryption inverts.
+        c.push("static void aes_enc_rk(uint8_t s[16], const uint8_t *rk, int nr){\n")
+        c.push("  for(int i=0;i<16;i++) s[i]^=rk[i];\n")
+        c.push("  for(int r=1;r<=nr;r++){\n")
+        c.push("    uint8_t t[16]; for(int i=0;i<16;i++) t[i]=SB[s[i]];\n")
+        c.push("    static const int SR[16]={0,5,10,15,4,9,14,3,8,13,2,7,12,1,6,11};\n")
+        c.push("    for(int i=0;i<16;i++) s[i]=t[SR[i]];\n")
+        c.push("    if(r<nr){for(int col=0;col<4;col++){uint8_t *a=s+col*4,u=a[0]^a[1]^a[2]^a[3],a0=a[0];a[0]^=u^xt(a[0]^a[1]);a[1]^=u^xt(a[1]^a[2]);a[2]^=u^xt(a[2]^a[3]);a[3]^=u^xt(a[3]^a0);}}\n")
+        c.push("    for(int i=0;i<16;i++) s[i]^=rk[r*16+i];\n  }\n}\n")
+        // FIPS 197 section 5.2 KeyExpansion for `nk` key words.
+        c.push("static void key_expand(const uint8_t *key, int nk, uint8_t *rk){\n")
+        c.push("  int nr=nk+6; uint8_t rc=1; memcpy(rk,key,(size_t)(4*nk));\n")
+        c.push("  for(int i=nk;i<4*(nr+1);i++){\n    uint8_t t[4]; memcpy(t,rk+4*(i-1),4);\n")
+        c.push("    if(i%nk==0){uint8_t x=t[0]; t[0]=(uint8_t)(SB[t[1]]^rc); t[1]=SB[t[2]]; t[2]=SB[t[3]]; t[3]=SB[x]; rc=xt(rc);}\n")
+        c.push("    else if(nk>6&&i%nk==4){for(int j=0;j<4;j++) t[j]=SB[t[j]];}\n")
+        c.push("    for(int j=0;j<4;j++) rk[4*i+j]=(uint8_t)(rk[4*(i-nk)+j]^t[j]);\n  }\n}\n")
+        c.push("int main(void){\n#if defined(__x86_64__)\n  if(!__builtin_cpu_supports(\"aes\")) return 0;\n#endif\n  init_sb();\n")
+        // FIPS 197 Appendix C.1, C.2 and C.3 example vectors.
+        c.push("  static const uint8_t CT[3][16]={\n")
+        c.push("    {0x69,0xc4,0xe0,0xd8,0x6a,0x7b,0x04,0x30,0xd8,0xcd,0xb7,0x80,0x70,0xb4,0xc5,0x5a},\n")
+        c.push("    {0xdd,0xa9,0x7c,0xa4,0x86,0x4c,0xdf,0xe0,0x6e,0xaf,0x70,0xa0,0xec,0x0d,0x71,0x91},\n")
+        c.push("    {0x8e,0xa2,0xb7,0xca,0x51,0x67,0x45,0xbf,0xea,0xfc,0x49,0x90,0x4b,0x49,0x60,0x89}};\n")
+        c.push("  uint8_t key[32], pt[16], rk[240], out[16];\n")
+        c.push("  for(int i=0;i<32;i++) key[i]=(uint8_t)i;\n  for(int i=0;i<16;i++) pt[i]=(uint8_t)(i*0x11);\n")
+        c.push("  for(int ki=0;ki<3;ki++){\n    int nk=4+2*ki, nr=nk+6; key_expand(key,nk,rk); memset(out,0,16);\n")
+        c.push("    test_aes_ecb_dec(out,rk,(uint64_t)nr,CT[ki],1);\n")
+        c.push("    if(memcmp(out,pt,16)!=0){fprintf(stderr,\"fips197 nk=%d\\n\",nk);return 1;}\n  }\n")
+        // Arbitrary round keys and data against the reference cipher at every tail length.
+        c.push("  enum { MAXB = 40 };\n  uint8_t src[MAXB*16], enc[MAXB*16], got[MAXB*16+32];\n")
+        c.push("  uint32_t sx=0x9e3779b9u;\n  for(int i=0;i<240;i++){sx=sx*1664525u+1013904223u; rk[i]=(uint8_t)(sx>>24);}\n")
+        c.push("  for(size_t i=0;i<sizeof(src);i++){sx=sx*1664525u+1013904223u; src[i]=(uint8_t)(sx>>24);}\n")
+        c.push("  const int rds[]={10,12,14};\n  const size_t nbs[]={1,2,3,4,5,6,7,8,9,10,15,16,17,23,24,25,31,32,33,40};\n")
+        c.push("  for(int ri=0;ri<3;ri++){\n    int nr=rds[ri]; memcpy(enc,src,sizeof(src));\n")
+        c.push("    for(int b=0;b<MAXB;b++) aes_enc_rk(enc+16*b,rk,nr);\n")
+        c.push("    for(size_t ni=0;ni<sizeof(nbs)/sizeof(nbs[0]);ni++){\n      size_t nb=nbs[ni], n=nb*16; memset(got,0x5a,sizeof(got));\n")
+        c.push("      test_aes_ecb_dec(got,rk,(uint64_t)nr,enc,nb);\n")
+        c.push("      if(memcmp(got,src,n)!=0){fprintf(stderr,\"dec oop nr=%d nb=%zu\\n\",nr,nb);return 2;}\n")
+        c.push("      for(size_t i=n;i<sizeof(got);i++) if(got[i]!=0x5a){fprintf(stderr,\"dec overrun nr=%d nb=%zu at %zu\\n\",nr,nb,i);return 3;}\n")
+        c.push("      memcpy(got,enc,n); test_aes_ecb_dec(got,rk,(uint64_t)nr,got,nb);\n")
+        c.push("      if(memcmp(got,src,n)!=0){fprintf(stderr,\"dec inp nr=%d nb=%zu\\n\",nr,nb);return 4;}\n    }\n")
+        c.push("#if defined(__x86_64__)\n    memset(got,0x5a,sizeof(got));\n")
+        c.push("    if(test_try_aes_ecb_dec(got,rk,(uint64_t)nr,enc,0)!=1){fprintf(stderr,\"try empty nr=%d\\n\",nr);return 5;}\n")
+        c.push("    for(size_t i=0;i<sizeof(got);i++) if(got[i]!=0x5a){fprintf(stderr,\"try empty wrote nr=%d\\n\",nr);return 6;}\n")
+        c.push("    if(test_try_aes_ecb_dec(got,rk,(uint64_t)nr,enc,MAXB)!=1||memcmp(got,src,sizeof(src))!=0){fprintf(stderr,\"try full nr=%d\\n\",nr);return 7;}\n")
+        c.push("#endif\n  }\n  return 0;\n}\n")
+        let dir = std.os.temp_dir("/tmp", "blood-aesdec-run")?
+        defer { let _ = try { std.os.remove_all(dir)?; true } catch { std.os.Errno { .. } => false } }
+        shard_test_write("$dir/ad.ll", ir)?
+        shard_test_write("$dir/main.c", c)?
+        for opt in ["-O3", "-O0"] {
+            let cmd = std.sys.command(cc)
+            for a in [opt.clone(), "-Wno-override-module", "$dir/ad.ll", "$dir/main.c", "-o", "$dir/ad_test"] { std.sys.arg(mut cmd, a) }
+            let build = provide { std.sys.SystemProcess } { std.sys.Process.run_status(cmd)? }
+            if !(build.status is std.sys.Exit.Code { code: 0 }) {
+                std.os.print("aesdec link failed ($opt):\n${build.stderr}\n")?
+                fail std.sys.Nonzero { output: build }
+            }
+            let run = provide { std.sys.SystemProcess } { std.sys.Process.run_status(std.sys.command("$dir/ad_test"))? }
+            if !(run.status is std.sys.Exit.Code { code: 0 }) {
+                std.os.print("aesdec run failed ($opt):\n${run.stderr}\n")?
+                fail std.sys.Nonzero { output: run }
+            }
+        }
+    }
+}

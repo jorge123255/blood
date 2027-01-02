@@ -356,6 +356,34 @@ test "BIR VM try_crypto_aes_ctr_xor and try_crypto_ghash_blocks enforce bounds a
     assert t_tb && t_hb
 }
 
+test "BIR VM try_crypto_aes_ecb_decrypt enforces bounds and returns false" {
+    let h = heap_new()
+    let dst = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 0x5a } for _i in 0..32] })
+    let dst_short = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 0x5a } for _i in 0..31] })
+    let rk176 = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 0 } for _i in 0..176] })
+    let rk208 = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 0 } for _i in 0..208] })
+    let rk240 = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 0 } for _i in 0..240] })
+    let rk_bad = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 0 } for _i in 0..160] })
+    let src32 = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 1 } for _i in 0..32] })
+    let src20 = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 1 } for _i in 0..20] })
+    let empty = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 0 } for _i in 0..0] })
+    let f = place_test_frame(move [Val.Unit, rk176, rk208, rk240, rk_bad, src32, src20, empty], move [dst, dst_short])
+    // Every accepted schedule length and a whole, a ragged and an empty source answer false.
+    for rk in [1u32, 2, 3] {
+        for src in [5u32, 6, 7] {
+            eval_set(mut f, 0, move Val.Bool { b: true })?
+            eval_crypto_aes_ecb_decrypt(0, place_test_root(), rk, src, compiler.Bounds.Checked, mut f, h)?
+            assert eval_reg(f, 0)? is Val.Bool { b: false }
+        }
+    }
+    let t_rk: bool = try { eval_crypto_aes_ecb_decrypt(0, place_test_root(), 4, 5, compiler.Bounds.Checked, mut f, h)?; false } catch { Trap { .. } => true, Gap { .. } => false }
+    let t_dst: bool = try { eval_crypto_aes_ecb_decrypt(0, compiler.BirPlace { root: 1, projections: [] }, 1, 5, compiler.Bounds.Checked, mut f, h)?; false } catch { Trap { .. } => true, Gap { .. } => false }
+    assert t_rk && t_dst
+    // The round-key length contract stays a BoundsCheck trap even when bounds are Proved.
+    let t_rk_proved: bool = try { eval_crypto_aes_ecb_decrypt(0, place_test_root(), 4, 5, compiler.Bounds.Proved, mut f, h)?; false } catch { Trap { kind, .. } => kind is compiler.BirTrapKind.BoundsCheck, Gap { .. } => false }
+    assert t_rk_proved
+}
+
 test "BIR VM try_crypto_sha512_blocks enforces bounds and returns false" {
     let h = heap_new()
     let st = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 7 } for _i in 0..8] })
