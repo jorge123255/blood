@@ -887,6 +887,90 @@ pub fn std.bytes.Bytes.put_u64_be(mut b: std.bytes.Bytes, at: u64, v: u64) {
     b.v.put_u64_le(at, v.swap_bytes())
 }
 
+/// Appends `v`'s two two's-complement little-endian bytes.
+@inline(always)
+pub fn std.bytes.Bytes.push_i16_le(mut b: std.bytes.Bytes, v: i16) {
+    b.v.push_i16_le(v)
+}
+
+/// Appends `v`'s four two's-complement little-endian bytes.
+@inline(always)
+pub fn std.bytes.Bytes.push_i32_le(mut b: std.bytes.Bytes, v: i32) {
+    b.v.push_i32_le(v)
+}
+
+/// Appends `v`'s eight two's-complement little-endian bytes.
+@inline(always)
+pub fn std.bytes.Bytes.push_i64_le(mut b: std.bytes.Bytes, v: i64) {
+    b.v.push_i64_le(v)
+}
+
+/// Overwrites two two's-complement little-endian bytes at `at..at + 2` within `0..len`, trapping
+/// `bounds_check` past `len`.
+@inline
+pub fn std.bytes.Bytes.put_i16_le(mut b: std.bytes.Bytes, at: u64, v: i16) {
+    b.v.put_i16_le(at, v)
+}
+
+/// Overwrites four two's-complement little-endian bytes at `at..at + 4` within `0..len`, trapping
+/// `bounds_check` past `len`.
+@inline
+pub fn std.bytes.Bytes.put_i32_le(mut b: std.bytes.Bytes, at: u64, v: i32) {
+    b.v.put_i32_le(at, v)
+}
+
+/// Overwrites eight two's-complement little-endian bytes at `at..at + 8` within `0..len`, trapping
+/// `bounds_check` past `len`.
+@inline
+pub fn std.bytes.Bytes.put_i64_le(mut b: std.bytes.Bytes, at: u64, v: i64) {
+    b.v.put_i64_le(at, v)
+}
+
+/// Appends `v`'s two two's-complement big-endian bytes.
+@inline(always)
+pub fn std.bytes.Bytes.push_i16_be(mut b: std.bytes.Bytes, v: i16) {
+    b.v.push_i16_be(v)
+}
+
+/// Appends `v`'s four two's-complement big-endian bytes.
+@inline(always)
+pub fn std.bytes.Bytes.push_i32_be(mut b: std.bytes.Bytes, v: i32) {
+    b.v.push_i32_be(v)
+}
+
+/// Appends `v`'s eight two's-complement big-endian bytes.
+@inline(always)
+pub fn std.bytes.Bytes.push_i64_be(mut b: std.bytes.Bytes, v: i64) {
+    b.v.push_i64_be(v)
+}
+
+/// Overwrites two two's-complement big-endian bytes at `at..at + 2` within `0..len`, trapping
+/// `bounds_check` past `len`.
+@inline
+pub fn std.bytes.Bytes.put_i16_be(mut b: std.bytes.Bytes, at: u64, v: i16) {
+    b.v.put_i16_be(at, v)
+}
+
+/// Overwrites four two's-complement big-endian bytes at `at..at + 4` within `0..len`, trapping
+/// `bounds_check` past `len`.
+@inline
+pub fn std.bytes.Bytes.put_i32_be(mut b: std.bytes.Bytes, at: u64, v: i32) {
+    b.v.put_i32_be(at, v)
+}
+
+/// Overwrites eight two's-complement big-endian bytes at `at..at + 8` within `0..len`, trapping
+/// `bounds_check` past `len`.
+@inline
+pub fn std.bytes.Bytes.put_i64_be(mut b: std.bytes.Bytes, at: u64, v: i64) {
+    b.v.put_i64_be(at, v)
+}
+
+/// Appends `n` zero bytes in one grow and fill. Traps `integer_overflow` if `b.len() + n` overflows.
+@inline
+pub fn std.bytes.Bytes.push_zeros(mut b: std.bytes.Bytes, n: u64) {
+    b.v.push_zeros(n)
+}
+
 /// Copies `xs[from..from + count]` over `b[at..at + count]` within `0..len`, trapping `bounds_check` past `len`.
 @inline
 pub fn std.bytes.Bytes.copy_from_slice(mut b: std.bytes.Bytes, at: u64, xs: [u8], from: u64, count: u64) {
@@ -2656,6 +2740,93 @@ pub fn std.Vec.put_u32_be(mut v: Vec<u8>, at: u64, x: u32) {
 @inline
 pub fn std.Vec.put_u64_be(mut v: Vec<u8>, at: u64, x: u64) {
     v.put_u64_le(at, x.swap_bytes());
+}
+
+/// Appends `x`'s two two's-complement little-endian bytes.
+@inline(always)
+pub fn std.Vec.push_i16_le(mut v: Vec<u8>, x: i16) {
+    v.push_u16_le(x.to_u16())
+}
+
+/// Appends `x`'s four two's-complement little-endian bytes.
+@inline(always)
+pub fn std.Vec.push_i32_le(mut v: Vec<u8>, x: i32) {
+    v.push_u32_le(x.to_u32())
+}
+
+/// Appends `x`'s eight two's-complement little-endian bytes.
+@inline(always)
+pub fn std.Vec.push_i64_le(mut v: Vec<u8>, x: i64) {
+    v.push_u64_le(x.to_u64())
+}
+
+/// Overwrites two two's-complement little-endian bytes at `at..at + 2` within `0..v.len()`,
+/// trapping `bounds_check` past `v.len()`.
+@inline
+pub fn std.Vec.put_i16_le(mut v: Vec<u8>, at: u64, x: i16) {
+    v.put_u16_le(at, x.to_u16())
+}
+
+/// Overwrites four two's-complement little-endian bytes at `at..at + 4` within `0..v.len()`,
+/// trapping `bounds_check` past `v.len()`.
+@inline
+pub fn std.Vec.put_i32_le(mut v: Vec<u8>, at: u64, x: i32) {
+    v.put_u32_le(at, x.to_u32())
+}
+
+/// Overwrites eight two's-complement little-endian bytes at `at..at + 8` within `0..v.len()`,
+/// trapping `bounds_check` past `v.len()`.
+@inline
+pub fn std.Vec.put_i64_le(mut v: Vec<u8>, at: u64, x: i64) {
+    v.put_u64_le(at, x.to_u64())
+}
+
+/// Appends `x`'s two two's-complement big-endian bytes.
+@inline(always)
+pub fn std.Vec.push_i16_be(mut v: Vec<u8>, x: i16) {
+    v.push_u16_be(x.to_u16())
+}
+
+/// Appends `x`'s four two's-complement big-endian bytes.
+@inline(always)
+pub fn std.Vec.push_i32_be(mut v: Vec<u8>, x: i32) {
+    v.push_u32_be(x.to_u32())
+}
+
+/// Appends `x`'s eight two's-complement big-endian bytes.
+@inline(always)
+pub fn std.Vec.push_i64_be(mut v: Vec<u8>, x: i64) {
+    v.push_u64_be(x.to_u64())
+}
+
+/// Overwrites two two's-complement big-endian bytes at `at..at + 2` within `0..v.len()`,
+/// trapping `bounds_check` past `v.len()`.
+@inline
+pub fn std.Vec.put_i16_be(mut v: Vec<u8>, at: u64, x: i16) {
+    v.put_u16_be(at, x.to_u16())
+}
+
+/// Overwrites four two's-complement big-endian bytes at `at..at + 4` within `0..v.len()`,
+/// trapping `bounds_check` past `v.len()`.
+@inline
+pub fn std.Vec.put_i32_be(mut v: Vec<u8>, at: u64, x: i32) {
+    v.put_u32_be(at, x.to_u32())
+}
+
+/// Overwrites eight two's-complement big-endian bytes at `at..at + 8` within `0..v.len()`,
+/// trapping `bounds_check` past `v.len()`.
+@inline
+pub fn std.Vec.put_i64_be(mut v: Vec<u8>, at: u64, x: i64) {
+    v.put_u64_be(at, x.to_u64())
+}
+
+/// Appends `n` zero bytes in one grow and fill. Traps `integer_overflow` if `v.len() + n` overflows.
+@inline
+@overflow(trap)
+pub fn std.Vec.push_zeros(mut v: Vec<u8>, n: u64) {
+    if n > 0u64 {
+        v.resize_u8(v.items.len() + n, 0u8)
+    }
 }
 
 /// Copies `xs[from..from + count]` over `v[at..at + count]` within `0..v.len()`, trapping `bounds_check` past `v.len()`.

@@ -3681,3 +3681,58 @@ test "a clone of a slice lent to a `str` parameter owns bytes past its source" {
     assert got == want
     assert src == std.text.repeat("y", 64)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn trim_ws_view_len_0(s: str) -> u64 {
+    s.trim_whitespace_view().len()
+}
+
+test "trim_whitespace strips all 25 Unicode White_Space scalars and preserves non-whitespace" {
+    assert "".trim_whitespace() == ""
+    assert "".trim_whitespace_start() == ""
+    assert "".trim_whitespace_end() == ""
+    assert "".trim_whitespace_view().is_empty()
+
+    // Every single Unicode White_Space scalar (including U+000B vertical tab, U+0085 NEL,
+    // U+00A0 NBSP, U+1680, U+2000..=U+200A, U+2028, U+2029, U+202F, U+205F, U+3000).
+    let all_ws = "\t\n\u{000b}\u{000c}\r \u{0085}\u{00a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+    assert all_ws.trim_whitespace() == ""
+    assert all_ws.trim_whitespace_start() == ""
+    assert all_ws.trim_whitespace_end() == ""
+    assert all_ws.trim_whitespace_view().is_empty()
+
+    let wrapped = "${all_ws}café\u{3000}😀${all_ws}"
+    assert wrapped.trim_whitespace() == "café\u{3000}😀"
+    assert wrapped.trim_whitespace_view() == "café\u{3000}😀"
+    assert wrapped.trim_whitespace_start() == "café\u{3000}😀${all_ws}"
+    assert wrapped.trim_whitespace_start_view() == "café\u{3000}😀${all_ws}"
+    assert wrapped.trim_whitespace_end() == "${all_ws}café\u{3000}😀"
+    assert wrapped.trim_whitespace_end_view() == "${all_ws}café\u{3000}😀"
+    assert trim_ws_view_len_0(wrapped) == "café\u{3000}😀".len()
+
+    // Non-whitespace neighbors and 2/3/4-byte scalars stay untouched.
+    let kept_cases: [str; 8] = [
+        "\u{200b}zwsp\u{200b}",
+        "\u{feff}bom\u{feff}",
+        "\u{0084}c1\u{0086}",
+        "\u{00a1}inv\u{00a1}",
+        "€euro€",
+        "😀emoji😀",
+        "\u{202a}bidi\u{202e}",
+        "\u{3001}cjk\u{3001}",
+    ]
+    for s in kept_cases {
+        assert s.trim_whitespace() == s
+        assert s.trim_whitespace_start() == s
+        assert s.trim_whitespace_end() == s
+    }
+
+    // Exhaustive agreement with `std.text.is_whitespace` across U+0000..=U+3005.
+    for cp in 0u32..=0x3005u32 {
+        let ch = std.text.from_scalar(cp)
+        let s = "${ch}X${ch}"
+        let want = if std.text.is_whitespace(std.text.Char(cp)) { "X" } else { s }
+        assert s.trim_whitespace() == want
+        assert s.trim_whitespace_view() == want
+    }
+}

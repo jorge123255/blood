@@ -1048,6 +1048,40 @@ pub fn std.u64.div_ceil(lhs: u64, rhs: u64) -> u64 {
     if lhs % rhs != 0 { q + 1 } else { q }
 }
 
+/// The smallest multiple of `rhs` greater than or equal to `lhs`, so `16u8.next_multiple_of(8)`
+/// is `16` and `17u8.next_multiple_of(8)` is `24`. Traps `division_by_zero` when `rhs` is `0`
+/// and `integer_overflow` when the result exceeds `std.u8.MAX`.
+@inline
+pub fn std.u8.next_multiple_of(lhs: u8, rhs: u8) -> u8 {
+    let rem = lhs % rhs
+    if rem == 0 { lhs } else { lhs + (rhs - rem) }
+}
+
+/// The smallest multiple of `rhs` greater than or equal to `lhs`: [[std.u8.next_multiple_of]] at
+/// `u16` width. Traps `division_by_zero` when `rhs` is `0` and `integer_overflow` past `std.u16.MAX`.
+@inline
+pub fn std.u16.next_multiple_of(lhs: u16, rhs: u16) -> u16 {
+    let rem = lhs % rhs
+    if rem == 0 { lhs } else { lhs + (rhs - rem) }
+}
+
+/// The smallest multiple of `rhs` greater than or equal to `lhs`: [[std.u8.next_multiple_of]] at
+/// `u32` width. Traps `division_by_zero` when `rhs` is `0` and `integer_overflow` past `std.u32.MAX`.
+@inline
+pub fn std.u32.next_multiple_of(lhs: u32, rhs: u32) -> u32 {
+    let rem = lhs % rhs
+    if rem == 0 { lhs } else { lhs + (rhs - rem) }
+}
+
+/// The smallest multiple of `rhs` greater than or equal to `lhs`: [[std.u8.next_multiple_of]] at
+/// `u64` width, so `pos.next_multiple_of(8)` aligns a bit or byte offset to 8. Traps
+/// `division_by_zero` when `rhs` is `0` and `integer_overflow` past `std.u64.MAX`.
+@inline
+pub fn std.u64.next_multiple_of(lhs: u64, rhs: u64) -> u64 {
+    let rem = lhs % rhs
+    if rem == 0 { lhs } else { lhs + (rhs - rem) }
+}
+
 /// The magnitude of `x`, the most negative i32 exact: i32.MIN's is 2^31.
 @inline(always)
 @overflow(wrap)
@@ -1543,6 +1577,18 @@ pub fn std.bool.black_box(x: bool) -> bool = @intrinsic("black_box");
 /// `1` for `true` and `0` for `false`.
 @inline
 pub fn std.bool.to_u8(x: bool) -> u8 {
+    if x { 1 } else { 0 }
+}
+
+/// `1` for `true` and `0` for `false`: [[std.bool.to_u8]] at `u16` width.
+@inline
+pub fn std.bool.to_u16(x: bool) -> u16 {
+    if x { 1 } else { 0 }
+}
+
+/// `1` for `true` and `0` for `false`: [[std.bool.to_u8]] at `u32` width, for bit-field packing.
+@inline
+pub fn std.bool.to_u32(x: bool) -> u32 {
     if x { 1 } else { 0 }
 }
 

@@ -919,3 +919,21 @@ test "find falls back to zero-alloc Two-Way on periodic needles" {
     assert budget_find_periodic(log_v.view_of()[0u64..hit_at], target) == hit_at
     assert budget_find_periodic(log_v.view_of(), target) == hit_at
 }
+
+test "store_i*_slice writes two's-complement little- and big-endian words matching load_i*" {
+    let buf: [u8; 28] = [0x55u8; 28]
+    std.bytes.store_i16_le_slice(mut buf, 0, -258i16)
+    std.bytes.store_i16_be_slice(mut buf, 2, -258i16)
+    std.bytes.store_i32_le_slice(mut buf, 4, std.i32.MIN)
+    std.bytes.store_i32_be_slice(mut buf, 8, -0x0102_0304i32)
+    std.bytes.store_i64_le_slice(mut buf, 12, -1i64)
+    std.bytes.store_i64_be_slice(mut buf, 20, std.i64.MIN)
+    assert std.bytes.load_i16_le(buf, 0) == -258i16
+    assert std.bytes.load_i16_be(buf, 2) == -258i16
+    assert buf[2] == 0xFEu8 && buf[3] == 0xFEu8
+    assert std.bytes.load_i32_le(buf, 4) == std.i32.MIN
+    assert std.bytes.load_i32_be(buf, 8) == -0x0102_0304i32
+    assert std.bytes.load_i64_le(buf, 12) == -1i64
+    assert std.bytes.load_i64_be(buf, 20) == std.i64.MIN
+    assert buf[20] == 0x80u8 && buf[27] == 0x00u8
+}
