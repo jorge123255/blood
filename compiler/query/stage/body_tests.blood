@@ -57,7 +57,7 @@ test "body_finish emits ValueBody when plan_env has erased shells" {
     let pt = blood.link.PlanUnitTiming {}
     let .Ok(outs) = body_finish(
         id, def_hash, cfg.clone(), slot_lineages.clone(), slot_hashes.clone(), [slot_id],
-        BodyShape { is_template: false, keep_cfg: true, has_contract_bounds: false, root: .Whole },
+        BodyShape { is_template: false, closed_types: false, keep_cfg: true, has_contract_bounds: false, root: .Whole },
         move checked, sb_shelled_env(), false, mut pt,
     ) else { assert false; return }
 
@@ -91,7 +91,7 @@ test "body_finish passes through nonzero host_reach and returns unlabeled loweri
     let pt = blood.link.PlanUnitTiming {}
     let .Ok(outs) = body_finish(
         id, def_hash, move cfg, [], [], [],
-        BodyShape { is_template: false, keep_cfg: true, has_contract_bounds: false, root: .Whole },
+        BodyShape { is_template: false, closed_types: false, keep_cfg: true, has_contract_bounds: false, root: .Whole },
         move checked, sb_shelled_env(), false, mut pt,
     ) else { assert false; return }
     let facts = decode_answer<BodyFactsSig>(sb_ready_bytes(outs[0])?.view_of())?
@@ -104,7 +104,8 @@ test "body_finish passes through nonzero host_reach and returns unlabeled loweri
     bad_checked.cfg.header.holes = 1u32
     let bad_stub = body_header_cfg(bad_cfg.header)
     let bad_shape = BodyShape {
-        is_template: false, keep_cfg: false, has_contract_bounds: false, root: .Expr { id: 91u32 },
+        is_template: false, closed_types: false, keep_cfg: false, has_contract_bounds: false,
+        root: .Expr { id: 91u32 },
     }
     let bad_pt = blood.link.PlanUnitTiming {}
     let bad = body_finish(
@@ -114,6 +115,51 @@ test "body_finish passes through nonzero host_reach and returns unlabeled loweri
     assert bad is .Err(.Unsupported {
         stage: .Lower, gap: blood.Unsupported { site: .Expr { id: 91u32 }, .. },
     })
+}
+
+/// A solved unit body whose graph carries a `todo` hole, which only planning refuses.
+priv fn sb_solve_holed(cfg: blood.cfg.Cfg) -> blood.own.CheckedBody fails { blood_core.ReadFault } {
+    let checked = sb_solve_unit(cfg)?
+    checked.cfg.header.holes = 1u32
+    checked
+}
+
+test "body_finish judges a template with closed types before it publishes it and leaves a generic one to its instances" {
+    let id = blood_core.DefId { hi: 941, lo: 5 }
+    let def_hash = blood.Hash { a: 45u64, b: 0u64, c: 0u64, d: 0u64 }
+    let closed = BodyShape {
+        is_template: true, closed_types: true, keep_cfg: true, has_contract_bounds: false,
+        root: .Expr { id: 92u32 },
+    }
+
+    // A clean body still seals as `.Template`: the open plan keeps no unit.
+    let cfg = sb_unit_cfg()
+    let pt = blood.link.PlanUnitTiming {}
+    let .Ok(outs) = body_finish(
+        id, def_hash, cfg.clone(), [], [], [], closed, sb_solve_unit(cfg)?, blood.Sigs.empty(), false, mut pt,
+    ) else { assert false; return }
+    let .Solved(member) = decode_answer<AccessUnit>(sb_ready_bytes(outs[1])?.view_of())? else { assert false; return }
+    assert member.kind is .Template
+
+    // A lowering refusal is the one a closed body gets, at `shape.root`.
+    let bad_pt = blood.link.PlanUnitTiming {}
+    let bad = body_finish(
+        id, def_hash, cfg.clone(), [], [], [], closed, sb_solve_holed(cfg)?, blood.Sigs.empty(), false, mut bad_pt,
+    )
+    assert bad is .Err(.Unsupported {
+        stage: .Lower, gap: blood.Unsupported { site: .Expr { id: 92u32 }, .. },
+    })
+
+    // A generic template has no closed layout to plan against, and an erased row has none either.
+    let generic = BodyShape { closed_types: false, ..closed }
+    let generic_pt = blood.link.PlanUnitTiming {}
+    assert body_finish(
+        id, def_hash, cfg.clone(), [], [], [], generic, sb_solve_holed(cfg)?, blood.Sigs.empty(), false, mut generic_pt,
+    ) is .Ok(_)
+    let shelled_pt = blood.link.PlanUnitTiming {}
+    assert body_finish(
+        id, def_hash, cfg.clone(), [], [], [], closed, sb_solve_holed(cfg)?, sb_shelled_env(), false, mut shelled_pt,
+    ) is .Ok(_)
 }
 
 priv fn wire_interrupt_cfg() -> blood.cfg.Cfg {

@@ -17,6 +17,16 @@ pub enum LayoutState {
 @derive(Copy)
 pub enum PlanRole { Code, Layout }
 
+/// How a plan reads `Evidence.Bound`, the proof each instance of an open body supplies.
+@derive(Copy)
+pub enum PlanBounds {
+    /// A unit is closed: a bound left in its graph is a `Feature.Generics` gap.
+    Closed
+    /// `plan_verify_open` judges a body before its `needs` are bound: each bound stands as a
+    /// stateless proof naming no row, so a call through it passes no hidden state view.
+    Open
+}
+
 pub struct PlanNomUse { def: u32, args: Vec<u32>, priv row: u32 }
 
 /// One completed nominal entry in [[PlanNomCache]], published only after its BIR type is interned.
@@ -34,6 +44,7 @@ struct PlanNomCache {
 pub struct PlanTyState {
     refs: Vec<blood.UnitRef> = []
     mod_refs: Vec<compiler.BirRef> = []
+    bounds: PlanBounds = .Closed
     /// Head ref id by `plan_ref_key`, chained through `ref_next` (`std.u32.MAX` terminates).
     ref_index: Map<u64, u32> = Map.new<u64, u32>()
     priv ref_next: Vec<u32> = []

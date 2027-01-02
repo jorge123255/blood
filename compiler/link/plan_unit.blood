@@ -80,8 +80,51 @@ priv fn plan_impl_ref(mut ps: PlanTyState, g: blood.cfg.Cfg, env: blood.Sigs, e:
             memo.insert(e, (id, ht))
             (id, ht)
         }
-        blood.Evidence.Bound => fail plan_gap(blood.Feature.Generics)
+        blood.Evidence.Bound => match ps.bounds {
+            .Closed => fail plan_gap(blood.Feature.Generics)
+            // No row is named: the ref only keeps this bound's calls apart from every other
+            // proof's, and `plan_verify_open` drops the refs with the plan.
+            .Open => {
+                let uref = blood.UnitRef.Impl { slot: blood.SlotPath { slots: [] }, type_args: [], inner: [] }
+                let id = plan_push_fresh_ref(mut ps, env, move uref, PlanRole.Code)?
+                memo.insert(e, (id, 0u32))
+                (id, 0u32)
+            }
+        }
     }
+}
+
+/// Whether a self-call passes exactly its own `needs` on, in order: the call every instance
+/// makes to itself (`instantiate_cfg` drops that evidence and keeps `Callee.SelfRef`).
+priv fn plan_open_self_call(g: blood.cfg.Cfg, evidence: Vec<blood.EvidenceId>) -> bool {
+    for k in 0..evidence.len() {
+        let idx = blood.Ordinal.index(evidence[k])
+        if idx >= g.evidence.len() { return false }
+        let blood.Evidence.Bound { param, bound } = g.evidence[idx] else { return false }
+        if param.to_u64() != k || bound != 0u32 { return false }
+    }
+    true
+}
+
+/// Whether every call of `g` has one shape under any binding of its bounds, so one open plan
+/// speaks for each instance. A self-call that rebinds a need becomes a call through the template
+/// slot, and a provided layer that forwards an op to a bound resolves only once that bound is
+/// closed: both are left to the instance.
+priv fn plan_open_judged(g: blood.cfg.Cfg, env: blood.Sigs) -> bool {
+    for op in g.ops.rows {
+        let blood.cfg.Op.Call { callee, evidence, .. } = op else { continue }
+        match callee {
+            blood.Callee.SelfRef => if !plan_open_self_call(g, evidence) { return false }
+            blood.Callee.Op { slot, op: which } => {
+                if plan_is_foreign_op(env, callee) || evidence.len() != 1 { continue }
+                let idx = blood.Ordinal.index(evidence[0])
+                if idx >= g.evidence.len() || g.evidence[idx] is blood.Evidence.Bound { continue }
+                if blood.cfg.select_method(env, g.evidence, evidence[0], slot, which) is .None { return false }
+            }
+            blood.Callee.Slot | blood.Callee.Member | blood.Callee.Local => ()
+        }
+    }
+    true
 }
 
 priv fn plan_is_foreign_op(env: blood.Sigs, callee: blood.Callee) -> bool {
@@ -155,6 +198,8 @@ pub fn call_written_arity(env: blood.Sigs, callee: blood.Callee) -> Option<u64> 
 
 /// A self-call still carrying evidence names another instance of its fn (`instantiate` drops
 /// the evidence when it is this instance's own), so it is a service gap, never `UnitRef.Here`.
+/// Under `PlanBounds.Open` nothing was dropped yet: a self-call passing its own needs on is
+/// `UnitRef.Here`, and an op called on a bound is that bound's op.
 priv fn plan_bind_refs(mut ps: PlanTyState, g: blood.cfg.Cfg, env: blood.Sigs, mut call_refs: Map<blood.cfg.OpId, u32>, mut const_refs: Map<blood.cfg.OpId, u32>, mut forwarded_calls: Vec<(blood.cfg.OpId, blood.cfg.MethodTarget)>) fails { blood.Unsupported } {
     let impl_memo = Map.new<blood.EvidenceId, (u32, u32)>()
     let state_memo = blood.cfg.EvidencePlanCache.new()
@@ -179,16 +224,22 @@ priv fn plan_bind_refs(mut ps: PlanTyState, g: blood.cfg.Cfg, env: blood.Sigs, m
                 let target: blood.UnitRef = match callee {
                     blood.Callee.SelfRef => {
                         if type_args.len() != 0 { fail plan_gap(blood.Feature.Generics) }
-                        if evidence.len() != 0 { fail plan_gap(blood.Feature.Service) }
+                        if evidence.len() != 0 && !(ps.bounds is .Open && plan_open_self_call(g, evidence)) { fail plan_gap(blood.Feature.Service) }
                         blood.UnitRef.Here
                     }
                     blood.Callee.Slot { slot } => blood.UnitRef.Slot { slot: blood.SlotPath { slots: [slot] }, type_args: plan_detach_trees(g.types, type_args)?, evidence: [plan_impl_ref_id(mut ps, g, env, e, mut impl_memo)? for e in evidence] }
                     blood.Callee.Member { index } => blood.UnitRef.Member { index, type_args: plan_detach_trees(g.types, type_args)?, evidence: [plan_impl_ref_id(mut ps, g, env, e, mut impl_memo)? for e in evidence] }
                     blood.Callee.Op { slot, op } => {
-                        let selected = blood.cfg.select_method(env, g.evidence, evidence[0], slot, op) ?? fail plan_gap(blood.Feature.Service)
-                        if selected.receiver != evidence[0] { forwarded_calls.push((oi, selected)) }
-                        let imp = plan_impl_ref_id(mut ps, g, env, selected.receiver, mut impl_memo)?
-                        blood.UnitRef.ImplOp { imp, op: selected.flat }
+                        let root = blood.Ordinal.index(evidence[0])
+                        if ps.bounds is .Open && root < g.evidence.len() && g.evidence[root] is blood.Evidence.Bound {
+                            let imp = plan_impl_ref_id(mut ps, g, env, evidence[0], mut impl_memo)?
+                            blood.UnitRef.ImplOp { imp, op }
+                        } else {
+                            let selected = blood.cfg.select_method(env, g.evidence, evidence[0], slot, op) ?? fail plan_gap(blood.Feature.Service)
+                            if selected.receiver != evidence[0] { forwarded_calls.push((oi, selected)) }
+                            let imp = plan_impl_ref_id(mut ps, g, env, selected.receiver, mut impl_memo)?
+                            blood.UnitRef.ImplOp { imp, op: selected.flat }
+                        }
                     }
                     blood.Callee.Local => fail plan_gap(blood.Feature.Closure)
                 }
@@ -300,10 +351,10 @@ priv fn plan_needs_str_switch_scalars(g: blood.cfg.Cfg, ty_map: Vec<u32>, m: com
 }
 
 /// The writer environment for `g`: its types and layouts translated, one ref per call and const.
-priv fn plan_start(g: blood.cfg.Cfg, env: blood.Sigs, timed: bool = false) -> PlanStart fails { blood.Unsupported, std.Malformed, compiler.InvalidBir } {
+priv fn plan_start(g: blood.cfg.Cfg, env: blood.Sigs, timed: bool = false, bounds: PlanBounds = .Closed) -> PlanStart fails { blood.Unsupported, std.Malformed, compiler.InvalidBir } {
     g.validate()?
     if g.header.holes != 0 { fail plan_gap(.Construct(.Todo)) }
-    let cx = TypeCx { plan: PlanTyState { refs: [blood.UnitRef.Here], mod_refs: [plan_symbol_ref("plan.here")] } }
+    let cx = TypeCx { plan: PlanTyState { refs: [blood.UnitRef.Here], mod_refs: [plan_symbol_ref("plan.here")], bounds } }
     let t_ty = plan_clock(timed)
     let layout_state = plan_translate_types(mut cx, g, env)?
     let translate_types_ns = plan_elapsed(timed, t_ty)
@@ -450,9 +501,10 @@ priv fn plan_verify_bir(
     env: blood.Sigs,
     timed: bool,
     proof: PlanProof,
+    bounds: PlanBounds = .Closed,
 ) -> PlannedBir fails { blood.Unsupported, std.Malformed, compiler.InvalidBir } {
     let g = checked.cfg
-    let st = plan_start(g, env, timed)?
+    let st = plan_start(g, env, timed, bounds)?
     let timing = PlanUnitTiming { translate_types_ns: st.translate_types_ns }
     let write_env = st.write_env
     let extern_sigs: Map<blood.cfg.OpId, compiler.CSignature> = Map.new()
@@ -523,6 +575,22 @@ pub fn plan_unit_bir(checked: blood.own.CheckedBody, env: blood.Sigs) -> Option<
     } catch {
         blood.Unsupported { .. } | std.Malformed { .. } | compiler.InvalidBir { .. } => Option.None
     }
+}
+
+/// Judge a body whose types are closed and whose only open inputs are the proofs its `needs`
+/// (or a test's `Asserts`) bind, once for every instance: the structural checks, `Mode.Check`
+/// proof sites and ownership verification [[plan_unit_defer_infer]] runs on a closed body, with
+/// each `Evidence.Bound` read as `PlanBounds.Open`. No unit is kept. An instance differs from
+/// this plan only by the refs its proofs close to and by the hidden `view` parameters a stateful
+/// layer adds and passes on, so a refusal here is one every instance meets. `.None` when a call's
+/// shape depends on the binding (`plan_open_judged`); the instance then judges the body alone.
+pub fn plan_verify_open(
+    checked: blood.own.CheckedBody,
+    env: blood.Sigs,
+    timed: bool = false,
+) -> Option<PlanUnitTiming> fails { blood.Unsupported, std.Malformed, compiler.InvalidBir } {
+    if !plan_open_judged(checked.cfg, env) { return .None }
+    .Some(plan_verify_bir(checked, env, timed, .Defer, .Open)?.timing)
 }
 
 priv fn plan_unit_with(
