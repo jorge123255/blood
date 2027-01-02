@@ -66,3 +66,98 @@ test "own plan gate: live view field and loop-carried view still rejected (pain 
     assert fl_gate_verdict("fn probe() -> u64 { let b: buf<u64> = std.buf_new<u64>(); std.buf_push<u64>(mut b, 1u64); let s: [u64] = std.buf_slice<u64>(b, 0u64, 1u64); std.buf_push<u64>(mut b, 2u64); s.len }")? == "live_view"
     assert fl_gate_verdict("fn probe(n: u64) -> u64 { let b: buf<u64> = std.buf_new<u64>(); std.buf_push<u64>(mut b, 1u64); let s: [u64] = std.buf_slice<u64>(b, 0u64, 1u64); let i: u64 = 0u64; while i < n { std.buf_push<u64>(mut b, i); i = i + 1u64 }; s.len }")? == "live_view"
 }
+/// A `mut` or owned parameter that holds a view next to owned fields: `Planner` and its twin
+/// without the view, `Plain`; `Tied` and `Wide`, whose view or slice field a callee or the body can
+/// point into a sibling field.
+priv const FL_OWNED_PRE: str = """
+namespace p;
+struct Bad { c: u64 }
+struct Scratch { blocks: std.Vec<u8> }
+struct Keys { items: std.Vec<u64> }
+struct Probe { entries: std.Vec<std.Vec<u8>> }
+struct Planner { keys: view Keys, trial: std.Vec<std.Vec<u8>>, scratch: Scratch }
+struct Plain { trial: std.Vec<std.Vec<u8>>, scratch: Scratch }
+struct Outer { pl: Planner, extra: Scratch }
+struct Tied { v: view std.Vec<u8>, owner: std.Vec<u8>, other: std.Vec<u8> }
+struct Wide { v: [std.Vec<u8>], owner: std.Vec<std.Vec<u8>> }
+fn work(entry: std.Vec<u8>, mut data: [u8], mut s: Scratch) { std.Vec.push<u8>(mut s.blocks, 1u8) }
+fn work_f(entry: std.Vec<u8>, mut data: [u8], mut s: Scratch) -> u64 fails { Bad } { if data.len > 9u64 { fail Bad { c: 1u64 } }; std.Vec.push<u8>(mut s.blocks, 1u8); data.len }
+fn bump(mut s: Scratch) { std.Vec.push<u8>(mut s.blocks, 1u8) }
+fn peek(data: [u8], mut s: Scratch) -> u64 { std.Vec.push<u8>(mut s.blocks, 2u8); data.len }
+fn rekey(mut p: Planner, k: view Keys) { p.keys = k }
+fn grow(mut t: std.Vec<std.Vec<u8>>) { std.Vec.push<std.Vec<u8>>(mut t, std.Vec.new<u8>()) }
+fn grow_bytes(mut t: std.Vec<u8>) { std.Vec.push<u8>(mut t, 7u8) }
+fn tie(mut t: Tied) { t.v = t.owner }
+fn sub(s: [u8]) -> [u8] from { s } { s }
+fn nkeys(k: view Keys) -> u64 { std.Vec.len<u64>(k.items) }
+"""
+
+/// `ok`, the checker's own verdict when it refuses the probe, or `verify:<rule>` when
+/// `verify_bir_own` does.
+priv fn fl_owned_rule(body: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported, blood.cfg.WriteGap, compiler.InvalidBir } {
+    let pb = compile_probe_closed("${GATE_STD}${FL_OWNED_PRE}${body}", ".probe")?
+    if pb.verdict != "accepted" { return pb.verdict.clone() }
+    try {
+        let _ = gate_run_body(move pb)?
+        "ok"
+    } catch {
+        blood.prove.OwnInvalid { rule, .. } => "verify:${blood.Name.name(rule)}"
+        _ => ?
+    }
+}
+
+test "own plan gate: two owned fields of a view-holding parameter pass as mut slice and mut sibling" {
+    // The slice argument is made from `p.trial[..]` and `p.scratch` is a second, disjoint `mut` field.
+    assert fl_owned_rule("fn probe(mut p: Planner, probe: Probe) { work(probe.entries[0], mut p.trial[0], mut p.scratch) }")? == "ok"
+    assert fl_owned_rule("fn probe(mut p: Planner, probe: Probe) { let j: u64 = 0u64; while j < std.Vec.len<std.Vec<u8>>(p.trial) { work(probe.entries[j], mut p.trial[j], mut p.scratch); j = j + 1u64 } }")? == "ok"
+    assert fl_owned_rule("fn probe(move p: Planner, probe: Probe) { work(probe.entries[0], mut p.trial[0], mut p.scratch) }")? == "ok"
+    assert fl_owned_rule("fn probe(mut o: Outer, probe: Probe) { work(probe.entries[0], mut o.pl.trial[0], mut o.pl.scratch); work(probe.entries[0], mut o.pl.trial[0], mut o.extra) }")? == "ok"
+    // The same body without the view field was always accepted.
+    assert fl_owned_rule("fn probe(mut p: Plain, probe: Probe) { work(probe.entries[0], mut p.trial[0], mut p.scratch) }")? == "ok"
+}
+
+test "own plan gate: owned fields of a view-holding parameter across fails, catch, and a held slice" {
+    assert fl_owned_rule("fn probe(mut p: Planner, probe: Probe) -> u64 { try { work_f(probe.entries[0], mut p.trial[0], mut p.scratch)? } catch { Bad { .. } => 0u64 } }")? == "ok"
+    assert fl_owned_rule("fn probe(mut p: Planner, probe: Probe) -> u64 fails { Bad } { let j: u64 = 0u64; let n: u64 = 0u64; while j < std.Vec.len<std.Vec<u8>>(p.trial) { n = n + work_f(probe.entries[j], mut p.trial[j], mut p.scratch)?; j = j + 1u64 }; n }")? == "ok"
+    // A read slice of one owned field, passed or held, next to a `mut` sibling.
+    assert fl_owned_rule("fn probe(mut p: Planner) -> u64 { peek(p.trial[0], mut p.scratch) }")? == "ok"
+    assert fl_owned_rule("fn probe(mut p: Planner) -> u64 { let s: [u8] = p.trial[0]; bump(mut p.scratch); s.len }")? == "ok"
+    // The view field itself is read before and after the call.
+    assert fl_owned_rule("fn probe(mut p: Planner, probe: Probe) -> u64 { let n = nkeys(p.keys); work(probe.entries[0], mut p.trial[0], mut p.scratch); n + nkeys(p.keys) }")? == "ok"
+}
+
+test "own plan gate: a view-holding parameter still refuses aliasing mut arguments and stale slices" {
+    // A real alias: the read argument and the `mut` slice may be the same element.
+    assert fl_owned_rule("fn probe(mut p: Planner, j: u64) { work(p.trial[0], mut p.trial[j], mut p.scratch) }")? == "live_view"
+    // A slice of `p.trial[j]` is live while `p.trial` itself is `mut` (a push may reallocate).
+    assert fl_owned_rule("fn probe(mut p: Planner, j: u64) -> u64 { let s: [u8] = p.trial[j]; grow(mut p.trial); s.len }")? == "live_view"
+    assert fl_owned_rule("fn probe(mut p: Planner, j: u64) -> u64 { let s: [u8] = p.trial[j]; grow(mut p.trial); peek(s, mut p.scratch) }")? == "live_view"
+    assert fl_owned_rule("fn probe(mut p: Planner) -> u64 { let s: [u8] = p.trial[0]; grow_bytes(mut p.trial[0]); s.len }")? == "live_view"
+    // The slice and the `mut` argument share one owned field.
+    assert fl_owned_rule("fn probe(mut p: Planner) -> u64 { let s: [u8] = p.scratch.blocks; bump(mut p.scratch); s.len }")? == "live_view"
+    assert fl_owned_rule("fn probe(mut p: Planner, probe: Probe) { work(probe.entries[0], mut p.scratch.blocks, mut p.scratch) }")? == "live_view"
+    // A slice of an owned field is live while the whole parameter is `mut`.
+    assert fl_owned_rule("fn probe(mut p: Planner, k: view Keys) -> u64 { let s: [u8] = p.trial[0]; rekey(mut p, k); s.len }")? == "verify:lender_killed"
+}
+
+test "own plan gate: a view read from a view-holding parameter still ends at a write under it" {
+    // A view read from `p.keys` is live across a call that may replace `keys`.
+    assert fl_owned_rule("fn probe(mut p: Planner, k: view Keys) -> u64 { let old = p.keys; rekey(mut p, k); nkeys(old) }")? == "verify:lender_killed"
+    // The verifier cannot tell what the view points at, so a write to any owned field ends it too.
+    assert fl_owned_rule("fn probe(mut p: Planner) -> u64 { let old = p.keys; bump(mut p.scratch); nkeys(old) }")? == "verify:lender_killed"
+    assert fl_owned_rule("fn probe(mut t: Tied) -> u64 { let s = t.v; grow_bytes(mut t.owner); std.Vec.len<u8>(s) }")? == "verify:lender_killed"
+    // A slice of an owned field is live across a write through, or of, a slice field.
+    assert fl_owned_rule("fn probe(mut w: Wide) -> u64 { let s: [u8] = w.owner[0]; w.v[0] = std.Vec.new<u8>(); s.len }")? == "verify:lender_killed"
+    assert fl_owned_rule("fn probe(mut w: Wide, o: [std.Vec<u8>]) -> u64 { let s: [u8] = w.owner[0]; w.v = o; s.len }")? == "verify:lender_killed"
+    // A slice a call returns from an owned field keeps the whole entry loan.
+    assert fl_owned_rule("fn probe(mut p: Planner) -> u64 { let s: [u8] = sub(p.trial[0]); bump(mut p.scratch); s.len }")? == "verify:lender_killed"
+}
+
+test "own plan gate: a view field pointed into a sibling owned field blocks writes to that field" {
+    // The callee may store a view of `t.owner` in `t.v`.
+    assert fl_owned_rule("fn probe(other: std.Vec<u8>) -> u64 { let t = Tied { v: other, owner: std.Vec.new<u8>(), other: std.Vec.new<u8>() }; tie(mut t); grow_bytes(mut t.owner); std.Vec.len<u8>(t.v) }")? == "live_view"
+    assert fl_owned_rule("fn probe(mut t: Tied) -> u64 { tie(mut t); grow_bytes(mut t.owner); std.Vec.len<u8>(t.v) }")? == "live_view"
+    assert fl_owned_rule("fn probe(mut t: Tied) -> u64 { tie(mut t); let s: [u8] = t.other; grow_bytes(mut t.owner); s.len + std.Vec.len<u8>(t.v) }")? == "live_view"
+    // The body stores it itself.
+    assert fl_owned_rule("fn probe(mut t: Tied) -> u64 { t.v = t.owner; grow_bytes(mut t.owner); std.Vec.len<u8>(t.v) }")? == "live_view"
+}

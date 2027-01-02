@@ -253,6 +253,24 @@ pub fn own_rt_handle_types(m: compiler.BirModule, memo: compiler.AbiMemo, base: 
     hh
 }
 
+/// Which types this module cannot see all of by value: a nominal whose row it cannot resolve, a
+/// function value, a child type out of range, and every aggregate holding one. Nothing proves
+/// such a type holds no borrow.
+priv fn own_unresolved_types(m: compiler.BirModule, memo: compiler.AbiMemo) -> Vec<bool> {
+    let nt = m.types.len()
+    let out = Vec.filled(nt, false)
+    let kids: Vec<u32> = []
+    for i in 0..nt {
+        let shape = own_type_shape(m, memo, .ByValue, i)
+        if shape is .Opaque { out[i] = true; continue }
+        kids.clear()
+        own_type_push_shape(m, shape, mut kids)
+        for child in kids { if child.to_u64() >= nt { out[i] = true; break } }
+    }
+    own_type_close(m, memo, .ByValue, true, mut out)
+    out
+}
+
 /// Which types hold only scalars and shared views: overwriting one frees nothing and repoints no
 /// `mut` reference, so it cannot end a borrow of whatever its views point at. Every type
 /// `compiler.owns_buf` counts is excluded: `str`, `buf`, `fn`, closures and runtime cells by
