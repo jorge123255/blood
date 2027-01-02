@@ -2065,4 +2065,56 @@ pub fn main() -> () {
         assert ct_tls_hkdf_extract_sha384_long_salt(k, m[0..48], mut o[0..48]) == 1u64 && !std.crypto.ct_eq_fixed(o[0..48], z[0..48]); o = [0u8; 64]
         assert ct_tls_hkdf_extract_sha512_long_salt(k, m, mut o) == 1u64 && !std.crypto.ct_eq_fixed(o, z)
     }
+    {
+        // Raw AES modes (`aes_raw.blood`): every direction inverts the other, CBC's first block
+        // under a zero IV is ECB's, and the FIPS 197 appendix C.1 and C.3 vectors hold.
+        let sec: [u8; 65] = [0u8; 65]
+        for i: u64 in 0..65 { sec[i] = ((i * 37 + 9) & 0xff).to_u8() }
+        let iv: [u8; 16] = [0u8; 16]
+        let back: [u8; 65] = [0u8; 65]
+        let e: [u8; 33] = [0u8; 33]
+        let d: [u8; 33] = [0u8; 33]
+        let c: [u8; 33] = [0u8; 33]
+
+        assert ct_aes128_key_init(sec[0..16]) == 1u64 && ct_aes256_key_init(sec[0..32]) == 1u64
+
+        // AES-128: key is sec[0..16], data is sec[16..48] (sec[16..49] for CTR).
+        for i: u64 in 0..16 { back[i] = sec[i] }
+        assert ct_aes128_ecb_encrypt(sec[0..48], mut e[0..32]) == 1u64 && !std.crypto.ct_eq_fixed(e[0..32], sec[16..48])
+        for i: u64 in 0..32 { back[16 + i] = e[i] }
+        assert ct_aes128_ecb_decrypt(back[0..48], mut d[0..32]) == 1u64 && std.crypto.ct_eq_fixed(d[0..32], sec[16..48])
+        assert ct_aes128_cbc_encrypt(sec[0..48], iv, mut c[0..32]) == 1u64
+        assert std.crypto.ct_eq_fixed(c[0..16], e[0..16]) && !std.crypto.ct_eq_fixed(c[16..32], e[16..32])
+        for i: u64 in 0..32 { back[16 + i] = c[i] }
+        assert ct_aes128_cbc_decrypt(back[0..48], iv, mut d[0..32]) == 1u64 && std.crypto.ct_eq_fixed(d[0..32], sec[16..48])
+        assert ct_aes128_ctr_xor(sec[0..49], iv, mut c) == 1u64 && !std.crypto.ct_eq_fixed(c, sec[16..49])
+        for i: u64 in 0..33 { back[16 + i] = c[i] }
+        assert ct_aes128_ctr_xor(back[0..49], iv, mut d) == 1u64 && std.crypto.ct_eq_fixed(d, sec[16..49])
+
+        // AES-256: key is sec[0..32], data is sec[32..64] (sec[32..65] for CTR).
+        for i: u64 in 0..32 { back[i] = sec[i] }
+        assert ct_aes256_ecb_encrypt(sec[0..64], mut e[0..32]) == 1u64 && !std.crypto.ct_eq_fixed(e[0..32], sec[32..64])
+        for i: u64 in 0..32 { back[32 + i] = e[i] }
+        assert ct_aes256_ecb_decrypt(back[0..64], mut d[0..32]) == 1u64 && std.crypto.ct_eq_fixed(d[0..32], sec[32..64])
+        assert ct_aes256_cbc_encrypt(sec[0..64], iv, mut c[0..32]) == 1u64
+        assert std.crypto.ct_eq_fixed(c[0..16], e[0..16]) && !std.crypto.ct_eq_fixed(c[16..32], e[16..32])
+        for i: u64 in 0..32 { back[32 + i] = c[i] }
+        assert ct_aes256_cbc_decrypt(back[0..64], iv, mut d[0..32]) == 1u64 && std.crypto.ct_eq_fixed(d[0..32], sec[32..64])
+        assert ct_aes256_ctr_xor(sec, iv, mut c) == 1u64 && !std.crypto.ct_eq_fixed(c, sec[32..65])
+        for i: u64 in 0..33 { back[32 + i] = c[i] }
+        assert ct_aes256_ctr_xor(back, iv, mut d) == 1u64 && std.crypto.ct_eq_fixed(d, sec[32..65])
+
+        // FIPS 197 appendix C.1 (AES-128) and C.3 (AES-256): key 00 01 02 ..., plaintext 00 11 22 ...
+        let kat: [u8; 64] = [0u8; 64]
+        for i: u64 in 0..16 { kat[i] = i.to_u8() }
+        for i: u64 in 0..32 { kat[16 + i] = ((i & 15) * 17).to_u8() }
+        let want128: [u8; 16] = [0x69u8, 0xc4u8, 0xe0u8, 0xd8u8, 0x6au8, 0x7bu8, 0x04u8, 0x30u8, 0xd8u8, 0xcdu8, 0xb7u8, 0x80u8, 0x70u8, 0xb4u8, 0xc5u8, 0x5au8]
+        assert ct_aes128_ecb_encrypt(kat[0..48], mut e[0..32]) == 1u64
+        assert std.crypto.ct_eq_fixed(e[0..16], want128) && std.crypto.ct_eq_fixed(e[16..32], want128)
+        for i: u64 in 0..32 { kat[i] = i.to_u8() }
+        for i: u64 in 0..32 { kat[32 + i] = ((i & 15) * 17).to_u8() }
+        let want256: [u8; 16] = [0x8eu8, 0xa2u8, 0xb7u8, 0xcau8, 0x51u8, 0x67u8, 0x45u8, 0xbfu8, 0xeau8, 0xfcu8, 0x49u8, 0x90u8, 0x4bu8, 0x49u8, 0x60u8, 0x89u8]
+        assert ct_aes256_ecb_encrypt(kat, mut e[0..32]) == 1u64
+        assert std.crypto.ct_eq_fixed(e[0..16], want256) && std.crypto.ct_eq_fixed(e[16..32], want256)
+    }
 }

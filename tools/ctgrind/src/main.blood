@@ -14,7 +14,7 @@ namespace ctgrind;
 priv const ARM64_TARGET: str = "aarch64-unknown-linux-gnu"
 priv const DEFAULT_CPU: str = "x86-64-v3"
 priv const DEFAULT_LTO: str = "off"
-priv const PASS_BANNER: str = "ctgrind: PASS (33 suites)"
+priv const PASS_BANNER: str = "ctgrind: PASS (34 suites)"
 
 /// Driver for Valgrind ctgrind constant-time verification of std.crypto and pkg/tls.
 @derive(cli.Command)
@@ -797,9 +797,9 @@ priv fn stage_workspace(root: str, stage: str) needs { std.sys.Fs } fails { std.
     for d in dirs { require_real_dir(d)? }
     let tool_dir = "$root/tools/ctgrind"
     let harness_src = "$tool_dir/harness"
-    let files: [str; 9] = [
+    let files: [str; 10] = [
         "$root/package.blood", "$tool_dir/package.blood", "$harness_src/package.blood",
-        "$harness_src/main.blood", "$harness_src/tls.blood", "$harness_src/extra.blood", "$harness_src/more.blood", "$harness_src/edges.blood", "$tool_dir/ctgrind_shim.c",
+        "$harness_src/main.blood", "$harness_src/tls.blood", "$harness_src/extra.blood", "$harness_src/more.blood", "$harness_src/edges.blood", "$harness_src/aes_raw.blood", "$tool_dir/ctgrind_shim.c",
     ]
     for f in files { require_real_file(f)? }
     let ws = "$stage/ws"
@@ -820,6 +820,7 @@ priv fn stage_workspace(root: str, stage: str) needs { std.sys.Fs } fails { std.
     let _ = std.sys.Fs.copy_file("$harness_src/extra.blood", "$staged_harness/extra.blood")?
     let _ = std.sys.Fs.copy_file("$harness_src/more.blood", "$staged_harness/more.blood")?
     let _ = std.sys.Fs.copy_file("$harness_src/edges.blood", "$staged_harness/edges.blood")?
+    let _ = std.sys.Fs.copy_file("$harness_src/aes_raw.blood", "$staged_harness/aes_raw.blood")?
     let _ = std.sys.Fs.copy_file("$tool_dir/ctgrind_shim.c", "$staged_harness/ctgrind_shim.c")?
     std.sys.Fs.write_atomic("$ws/workspace.blood", "Workspace {\n    members: [\"std\", \"pkg/verify\", \"pkg/tls\", \"harness\", \"tools/ctgrind\"]\n}\n")?
 }
@@ -1017,6 +1018,7 @@ priv fn run(cfg: Config) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process,
         require_exists("$harness_src/extra.blood")?
         require_exists("$harness_src/more.blood")?
         require_exists("$harness_src/edges.blood")?
+        require_exists("$harness_src/aes_raw.blood")?
         require_exists("$tool_dir/ctgrind_shim.c")?
         true
     } catch {
@@ -1080,7 +1082,7 @@ priv fn run(cfg: Config) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process,
         "BLOOD_OBJ_CACHE=0",
     ]
     let h_env = build_env(h_ov, no_strip)
-    let lint_h_args: [str; 6] = ["lint", "harness/main.blood", "harness/tls.blood", "harness/extra.blood", "harness/more.blood", "harness/edges.blood"]
+    let lint_h_args: [str; 7] = ["lint", "harness/main.blood", "harness/tls.blood", "harness/extra.blood", "harness/more.blood", "harness/edges.blood", "harness/aes_raw.blood"]
     if !run_logged_exit0(mut checks, "lint-harness", blood_bin, lint_h_args, ws, .Some(h_env.clone()), "$out_dir/lint-harness.log") {
         overall_ok = false
     }
@@ -1200,7 +1202,7 @@ priv fn run(cfg: Config) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process,
         all_needles, PASS_BANNER, vg_env.clone(),
     )
     if !all.ok { overall_ok = false }
-    record(mut checks, "crypto-tls-all", all.ok, if all.ok { "exit 0 (33 suites, 0 Memcheck errors)" } else { all.detail.clone() }, all.log_path)
+    record(mut checks, "crypto-tls-all", all.ok, if all.ok { "exit 0 (34 suites, 0 Memcheck errors)" } else { all.detail.clone() }, all.log_path)
 
     if cfg.include_known_leaks {
         // Read the exact staged copy compiled into `harness_bin` so DWARF lines match anchors.

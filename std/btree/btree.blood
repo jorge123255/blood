@@ -831,6 +831,46 @@ pub fn std.BTreeMap.replace<K: std.Ord, V: ?Discard>(mut m: BTreeMap<K, V>, move
     }
 }
 
+/// The value at `k`, borrowed where it is stored, first inserting `make()` there when `k` has
+/// none (`make` runs only then): `m.get_or_insert_with(w, || -> u64 { 0 })`. The ordered
+/// [[std.Map.get_or_insert_with]], except that it lends the value rather than cloning it, so `V`
+/// needs no `Clone`; `.to_owned()` the result to keep it past the next change to `m`. One descent
+/// finds the key or the leaf it goes in. On a hit the stored key stays and `k` is dropped. When
+/// `make` fails, `m` is unchanged. To change a stored value where it is, [[std.BTreeMap.modify]].
+@overflow(wrap)
+pub fn std.BTreeMap.get_or_insert_with<K: std.Ord, V: ?Discard>(mut m: BTreeMap<K, V>, move k: K, make: || -> V fails E) -> view V from { m, make } fails E {
+    if m.root == BTREE_NO_NODE {
+        let v: V = make()?
+        btree_insert_empty<K, V>(mut m, move k, move v)
+        return m.values[0]
+    }
+    let path: BTreeStack = BTreeStack.new()
+    let (found, cur_id, idx) = btree_find_slot<K, V>(m, k, mut path)
+    if found {
+        let vid: u64 = m.node_vals.get(cur_id.to_u64() * BTREE_STRIDE + idx).to_u64()
+        return m.values[vid]
+    }
+    let v: V = make()?
+    // `btree_alloc_val` appends, and a split moves only the 4-byte value indices.
+    btree_insert_leaf<K, V>(mut m, cur_id, idx, mut path, move k, move v)
+    m.values[m.values.len() - 1]
+}
+
+/// Runs `f` on the value at `k` lent as `mut` in place when `k` is present, without cloning the
+/// key or value or reshaping the tree, as [[std.Map.modify]] does. Returns `true` when `k` was
+/// found and updated, or `false` when `k` is absent. `V` may be linear: the value never leaves
+/// the map.
+pub fn std.BTreeMap.modify<K: std.Ord, V: ?Discard>(
+    mut m: BTreeMap<K, V>,
+    k: K,
+    f: |mut V| -> () fails E,
+) -> bool fails E {
+    if m.root == BTREE_NO_NODE { return false }
+    let .Some(vid) = btree_find_val<K, V>(m, k) else { return false }
+    f(mut m.values[vid.to_u64()])?
+    true
+}
+
 /// Removes the entry matching `k` from `m` and returns its value without cloning, or `None` when
 /// `k` is absent (leaving the tree untouched).
 @overflow(wrap)

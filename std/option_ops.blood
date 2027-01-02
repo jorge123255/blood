@@ -59,6 +59,42 @@ pub fn std.Option.view_of<T: ?Discard>(o: Option<T>) -> Option<view T> from { o 
     }
 }
 
+/// `a` when it holds a value, otherwise `b`: the first `Some` of the two, `None` when neither has
+/// one. `b` is built either way; [[std.Option.or_else]] builds it only when needed. For a plain
+/// fallback value rather than another option, `a ?? x` or [[std.Option.unwrap_or]].
+@inline
+pub fn std.Option.or<T>(move a: Option<T>, move b: Option<T>) -> Option<T> {
+    match a {
+        .Some(value) => Option.Some(value),
+        .None => b,
+    }
+}
+
+/// `o` when it holds a value, otherwise the option `f` returns (`f` runs only when `o` is `None`).
+@inline
+pub fn std.Option.or_else<T: ?Discard>(move o: Option<T>, f: () -> Option<T> fails E) -> Option<T> fails E {
+    match o {
+        .Some(value) => Option.Some(value),
+        .None => f()?,
+    }
+}
+
+/// Runs `f` on the value in `o` lent as `mut`, so `f` changes it where it is kept:
+/// `o.modify { mut v => v.push(3) }`. Returns `true` when `o` held a value and `false`, without
+/// running `f`, when it was `None`. A `match` or `is` binding holds a copy, so this is how a
+/// value inside an `Option` is edited: it is moved out, lent to `f` and moved back, with no clone,
+/// and it is back in `o` when `f` fails too.
+pub fn std.Option.modify<T: std.Storable>(mut o: Option<T>, f: |mut T| -> () fails E) -> bool fails E {
+    match move o.take() {
+        .Some(value) => {
+            defer o = Option.Some(move value)
+            f(mut value)?
+            true
+        },
+        .None => false,
+    }
+}
+
 /// Clones the viewed value into an owned `Option<T>`, or returns `None`.
 @inline
 pub fn std.Option.cloned<T: std.Clone>(o: Option<view T>) -> Option<T> {

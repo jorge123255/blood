@@ -378,6 +378,253 @@ priv const CONST_CHECKED_SAT_OK: bool =
     && (std.i64.MAX.checked_add(1i64) ?? 0i64) == 0i64
     && (std.i64.MIN.checked_sub(1i64) ?? 0i64) == 0i64
 
+priv const CONST_SAT_SUB_DIV_CEIL_OK: bool =
+    5u8.saturating_sub(7u8) == 0u8
+    && 300u16.saturating_sub(301u16) == 0u16
+    && std.i8.MIN.saturating_sub(1i8) == std.i8.MIN
+    && std.i16.MAX.saturating_sub(-1i16) == std.i16.MAX
+    && 7u8.div_ceil(2u8) == 4u8
+    && 65535u16.div_ceil(2u16) == 32768u16
+    && 17u32.div_ceil(16u32) == 2u32
+    && std.u64.MAX.div_ceil(2u64) == 0x8000_0000_0000_0000u64
+    && true.to_u8() == 1u8
+    && false.to_u64() == 0u64
+
+test "saturating_sub on 8 and 16-bit integers clamps at the ends and is exact inside" {
+    assert CONST_SAT_SUB_DIV_CEIL_OK
+    // Every pair of u8 and of i8 against arithmetic done in a wider type.
+    for a in 0u64..256 {
+        for b in 0u64..256 {
+            let want: u64 = if a > b { a - b } else { 0 }
+            assert a.to_u8().saturating_sub(b.to_u8()) == want.to_u8()
+            let sa: i64 = a.to_i64() - 128
+            let sb: i64 = b.to_i64() - 128
+            let diff: i64 = sa - sb
+            let clamped: i64 = if diff > 127 { 127 } else if diff < -128 { -128 } else { diff }
+            assert sa.to_i8().saturating_sub(sb.to_i8()) == clamped.to_i8()
+        }
+    }
+    assert std.u8.MAX.saturating_sub(0u8) == std.u8.MAX
+    assert 0u8.saturating_sub(std.u8.MAX) == 0u8
+    assert std.i8.MIN.saturating_sub(std.i8.MAX) == std.i8.MIN
+    assert std.i8.MAX.saturating_sub(std.i8.MIN) == std.i8.MAX
+    assert 0i8.saturating_sub(std.i8.MIN) == std.i8.MAX
+    assert (-1i8).saturating_sub(std.i8.MIN) == std.i8.MAX
+    assert (-2i8).saturating_sub(std.i8.MAX) == std.i8.MIN
+    assert 5i8.saturating_sub(7i8) == -2i8
+
+    assert std.u16.MAX.saturating_sub(0u16) == std.u16.MAX
+    assert std.u16.MAX.saturating_sub(1u16) == 65534u16
+    assert 0u16.saturating_sub(std.u16.MAX) == 0u16
+    assert 1000u16.saturating_sub(1000u16) == 0u16
+    assert 1000u16.saturating_sub(999u16) == 1u16
+    assert std.i16.MIN.saturating_sub(1i16) == std.i16.MIN
+    assert std.i16.MIN.saturating_sub(std.i16.MAX) == std.i16.MIN
+    assert std.i16.MAX.saturating_sub(std.i16.MIN) == std.i16.MAX
+    assert std.i16.MAX.saturating_sub(-1i16) == std.i16.MAX
+    assert 0i16.saturating_sub(std.i16.MIN) == std.i16.MAX
+    assert (-1i16).saturating_sub(std.i16.MIN) == std.i16.MAX
+    assert (-2i16).saturating_sub(std.i16.MAX) == std.i16.MIN
+    assert std.i16.MIN.saturating_sub(0i16) == std.i16.MIN
+    assert 300i16.saturating_sub(-300i16) == 600i16
+    // A grid of 16-bit values around the ends and the middle against 64-bit arithmetic.
+    let edges: [i64; 9] = [-32768, -32767, -2, -1, 0, 1, 2, 32766, 32767]
+    for sa in edges {
+        for sb in edges {
+            let diff: i64 = sa - sb
+            let clamped: i64 = if diff > 32767 { 32767 } else if diff < -32768 { -32768 } else { diff }
+            assert sa.to_i16().saturating_sub(sb.to_i16()) == clamped.to_i16()
+            let ua: u64 = (sa + 32768).to_u64()
+            let ub: u64 = (sb + 32768).to_u64()
+            let uwant: u64 = if ua > ub { ua - ub } else { 0 }
+            assert ua.to_u16().saturating_sub(ub.to_u16()) == uwant.to_u16()
+        }
+    }
+}
+
+test "div_ceil rounds up, is exact on multiples and cannot overflow" {
+    // Every u8 pair with a non-zero divisor: the least q with q * b >= a.
+    for a in 0u64..256 {
+        for b in 1u64..256 {
+            let q: u64 = a.to_u8().div_ceil(b.to_u8()).to_u64()
+            assert q * b >= a
+            assert q == 0 || (q - 1) * b < a
+            assert q == (a + b - 1) / b
+            assert a.to_u16().div_ceil(b.to_u16()).to_u64() == q
+            assert a.to_u32().div_ceil(b.to_u32()).to_u64() == q
+            assert a.div_ceil(b) == q
+        }
+    }
+    assert 0u8.div_ceil(7u8) == 0u8
+    assert std.u8.MAX.div_ceil(1u8) == std.u8.MAX
+    assert std.u8.MAX.div_ceil(std.u8.MAX) == 1u8
+    assert std.u8.MAX.div_ceil(2u8) == 128u8
+    assert 254u8.div_ceil(std.u8.MAX) == 1u8
+    assert std.u16.MAX.div_ceil(1u16) == std.u16.MAX
+    assert std.u16.MAX.div_ceil(2u16) == 32768u16
+    assert std.u16.MAX.div_ceil(std.u16.MAX) == 1u16
+    assert 188u16.div_ceil(188u16) == 1u16
+    assert 189u16.div_ceil(188u16) == 2u16
+    assert std.u32.MAX.div_ceil(1u32) == std.u32.MAX
+    assert std.u32.MAX.div_ceil(2u32) == 0x8000_0000u32
+    assert std.u32.MAX.div_ceil(std.u32.MAX) == 1u32
+    assert 0x1_0000u32.div_ceil(0x1_0000u32) == 1u32
+    assert 0x1_0001u32.div_ceil(0x1_0000u32) == 2u32
+    // Where `(a + b - 1) / b` would overflow.
+    assert std.u64.MAX.div_ceil(1u64) == std.u64.MAX
+    assert std.u64.MAX.div_ceil(2u64) == 0x8000_0000_0000_0000u64
+    assert std.u64.MAX.div_ceil(std.u64.MAX) == 1u64
+    assert (std.u64.MAX - 1).div_ceil(std.u64.MAX) == 1u64
+    assert std.u64.MAX.div_ceil(16u64) == 0x1000_0000_0000_0000u64
+    // Blocks and packets.
+    assert 0u64.div_ceil(16u64) == 0u64
+    assert 1u64.div_ceil(16u64) == 1u64
+    assert 16u64.div_ceil(16u64) == 1u64
+    assert 17u64.div_ceil(16u64) == 2u64
+    assert 70000u64.div_ceil(188u64) == 373u64
+}
+
+test "div_ceil by zero traps division_by_zero like the slash operator" {
+    provide { std.os.Libc, std.test.TrapChild } {
+        std.test.expect_trap_msg("division_by_zero", || -> () {
+            let zero: u64 = std.u64.black_box(0u64)
+            let _q: u64 = 5u64.div_ceil(zero)
+        })
+        std.test.expect_trap_msg("division_by_zero", || -> () {
+            let zero: u8 = std.u64.black_box(0u64).to_u8()
+            let _q: u8 = 5u8.div_ceil(zero)
+        })
+        std.test.expect_trap_msg("division_by_zero", || -> () {
+            let zero: u16 = std.u64.black_box(0u64).to_u16()
+            let _q: u16 = 5u16.div_ceil(zero)
+        })
+        std.test.expect_trap_msg("division_by_zero", || -> () {
+            let zero: u32 = std.u64.black_box(0u64).to_u32()
+            let _q: u32 = 5u32.div_ceil(zero)
+        })
+        std.test.expect_trap_msg("division_by_zero", || -> () {
+            let zero: u64 = std.u64.black_box(0u64)
+            let _q: u64 = 5u64 / zero
+        })
+    }
+}
+
+test "bool to_u8 and to_u64 give one for true and zero for false, as methods" {
+    assert true.to_u8() == 1u8
+    assert false.to_u8() == 0u8
+    assert true.to_u64() == 1u64
+    assert false.to_u64() == 0u64
+    assert std.bool.to_u8(true) == 1u8
+    assert std.bool.to_u64(false) == 0u64
+    let count: u64 = 0
+    for i in 0u64..10 {
+        let flag: bool = i % 3 == 0
+        count += flag.to_u64()
+        assert flag.to_u8().to_u64() == flag.to_u64()
+        assert (i % 3 == 0).to_u8() == (if flag { 1u8 } else { 0u8 })
+    }
+    assert count == 4
+    // A value the optimizer cannot see through takes the same path.
+    assert std.bool.black_box(true).to_u8() == 1u8
+    assert std.bool.black_box(false).to_u64() == 0u64
+}
+
+test "unsigned abs_diff is the distance in either order, zero and MAX included" {
+    assert 3u8.abs_diff(10u8) == 7u8
+    assert 10u8.abs_diff(3u8) == 7u8
+    assert 0u8.abs_diff(0u8) == 0u8
+    assert std.u8.MAX.abs_diff(std.u8.MAX) == 0u8
+    assert 0u8.abs_diff(std.u8.MAX) == std.u8.MAX
+    assert std.u8.MAX.abs_diff(0u8) == std.u8.MAX
+    assert 0u16.abs_diff(std.u16.MAX) == std.u16.MAX
+    assert std.u16.MAX.abs_diff(1u16) == 65534u16
+    assert 40000u16.abs_diff(40001u16) == 1u16
+    assert 0u32.abs_diff(std.u32.MAX) == std.u32.MAX
+    assert std.u32.MAX.abs_diff(0x8000_0000u32) == 0x7fff_ffffu32
+    assert 7u32.abs_diff(7u32) == 0u32
+    assert 0u64.abs_diff(std.u64.MAX) == std.u64.MAX
+    assert std.u64.MAX.abs_diff(0u64) == std.u64.MAX
+    assert std.u64.MAX.abs_diff(std.u64.MAX - 1) == 1u64
+    assert 0x8000_0000_0000_0000u64.abs_diff(1u64) == 0x7fff_ffff_ffff_ffffu64
+    assert std.u64.abs_diff(5, 9) == 4u64
+}
+
+test "u8 abs_diff matches the wide subtraction for every pair" {
+    for a in 0u64..256 {
+        for b in 0u64..256 {
+            let want: u64 = if a > b { a - b } else { b - a }
+            assert a.to_u8().abs_diff(b.to_u8()).to_u64() == want
+        }
+    }
+}
+
+test "i8 abs_diff matches the wide subtraction for every pair and never traps" {
+    for a in -128i64..128 {
+        for b in -128i64..128 {
+            let want: i64 = if a > b { a - b } else { b - a }
+            assert a.to_i8().abs_diff(b.to_i8()).to_i64() == want
+        }
+    }
+}
+
+test "signed abs_diff returns the unsigned distance across MIN and MAX" {
+    assert std.i8.MIN.abs_diff(std.i8.MAX) == std.u8.MAX
+    assert std.i8.MAX.abs_diff(std.i8.MIN) == std.u8.MAX
+    assert std.i8.MIN.abs_diff(std.i8.MIN) == 0u8
+    assert std.i8.MIN.abs_diff(0i8) == 128u8
+    assert (-1i8).abs_diff(1i8) == 2u8
+    assert std.i16.MIN.abs_diff(std.i16.MAX) == std.u16.MAX
+    assert std.i16.MAX.abs_diff(std.i16.MIN) == std.u16.MAX
+    assert std.i16.MIN.abs_diff(0i16) == 32768u16
+    assert 0i16.abs_diff(std.i16.MAX) == 32767u16
+    assert (-300i16).abs_diff(-100i16) == 200u16
+    assert std.i32.MIN.abs_diff(std.i32.MAX) == std.u32.MAX
+    assert std.i32.MAX.abs_diff(std.i32.MIN) == std.u32.MAX
+    assert std.i32.MIN.abs_diff(0i32) == 0x8000_0000u32
+    assert std.i32.MIN.abs_diff(-1i32) == 0x7fff_ffffu32
+    assert (-7i32).abs_diff(-7i32) == 0u32
+    assert 100i32.abs_diff(-100i32) == 200u32
+    assert std.i64.MIN.abs_diff(std.i64.MAX) == std.u64.MAX
+    assert std.i64.MAX.abs_diff(std.i64.MIN) == std.u64.MAX
+    assert std.i64.MIN.abs_diff(0i64) == 0x8000_0000_0000_0000u64
+    assert 0i64.abs_diff(std.i64.MIN) == 0x8000_0000_0000_0000u64
+    assert std.i64.MAX.abs_diff(0i64) == 0x7fff_ffff_ffff_ffffu64
+    assert std.i64.MIN.abs_diff(std.i64.MIN + 1) == 1u64
+    assert (-5i64).abs_diff(5i64) == 10u64
+    // A value the optimizer cannot see through takes the same path.
+    assert std.i64.black_box(std.i64.MIN).abs_diff(std.i64.black_box(std.i64.MAX)) == std.u64.MAX
+    assert std.i32.black_box(std.i32.MIN).abs_diff(std.i32.black_box(std.i32.MAX)) == std.u32.MAX
+}
+
+test "integer signum is minus one, zero or one at every width" {
+    assert 0i8.signum() == 0i8
+    assert 1i8.signum() == 1i8
+    assert (-1i8).signum() == -1i8
+    assert std.i8.MAX.signum() == 1i8
+    assert std.i8.MIN.signum() == -1i8
+    assert 0i16.signum() == 0i16
+    assert 300i16.signum() == 1i16
+    assert std.i16.MAX.signum() == 1i16
+    assert std.i16.MIN.signum() == -1i16
+    assert 0i32.signum() == 0i32
+    assert 70000i32.signum() == 1i32
+    assert std.i32.MAX.signum() == 1i32
+    assert std.i32.MIN.signum() == -1i32
+    assert 0i64.signum() == 0i64
+    assert 1i64.signum() == 1i64
+    assert (-1i64).signum() == -1i64
+    assert std.i64.MAX.signum() == 1i64
+    assert std.i64.MIN.signum() == -1i64
+    assert std.i64.signum(-42) == -1i64
+    for x in -128i64..128 {
+        let want: i64 = if x > 0 { 1 } else if x < 0 { -1 } else { 0 }
+        assert x.to_i8().signum().to_i64() == want
+        assert x.signum() == want
+    }
+    // `x.signum() * x.abs_diff(0)` rebuilds `x` wherever the magnitude fits.
+    assert std.i64.black_box(-9i64).signum() * std.i64.black_box(-9i64).abs_diff(0).to_i64() == -9i64
+}
+
 test "isqrt and checked/saturating arithmetic evaluate in const" {
     assert CONST_ISQRT_OK
     assert CONST_CHECKED_SAT_OK

@@ -1,0 +1,143 @@
+/// Constant-time BINSEC/Rel wrappers for the raw AES modes of `std/crypto/aes.blood` on the
+/// bit-sliced software path (`blood-binsec` latches the AES-NI probe off): key expansion and
+/// wipe (`aes{128,256}_key_init`), ECB and CBC in both directions over two blocks
+/// (`aes{128,256}_{ecb,cbc}_{encrypt,decrypt}`), and CTR over two blocks and a one-byte tail
+/// (`aes{128,256}_ctr_xor`).
+///
+/// The key and the data (plaintext to encrypt, ciphertext to decrypt) are secret. The CBC IV and
+/// the CTR counter block are public: the counter's value decides where a CTR call carries.
+namespace binsec_harness;
+
+/// Which way a block-mode wrapper runs.
+@derive(Copy, Eq)
+priv enum ArwDir {
+    Encrypt
+    Decrypt
+}
+
+/// `AesKey.new` + `rounds` + `wipe` + `is_wiped` for a secret `key`; `1` when the key expanded
+/// to `rounds` rounds.
+priv fn arw_key_init(key: [u8], rounds: u8) -> u64 {
+    let res = try std.crypto.AesKey.new(key)
+    match res {
+        .Ok(k) => {
+            let kk = k
+            let r = kk.rounds()
+            kk.wipe()
+            assert kk.is_wiped()
+            if r == rounds { 1u64 } else { 0u64 }
+        }
+        .Err(_) => 0u64,
+    }
+}
+
+/// ECB over the two secret blocks `sec[klen..]` under the secret key `sec[0..klen]`, into `out`.
+priv fn arw_ecb(dir: ArwDir, klen: u64, sec: [u8], mut out: [u8]) -> u64 {
+    assert (klen == 16u64 || klen == 32u64) && out.len == 32u64 && sec.len == klen + 32u64
+    for i: u64 in 0..32 { out[i] = sec[klen + i] }
+    let res = try std.crypto.AesKey.new(sec[0..klen])
+    match res {
+        .Ok(k) => {
+            let kk = k
+            let ok: bool = if dir == .Encrypt {
+                match (try kk.encrypt_ecb(mut out)) { .Ok(_) => true, .Err(_) => false }
+            } else {
+                match (try kk.decrypt_ecb(mut out)) { .Ok(_) => true, .Err(_) => false }
+            }
+            kk.wipe()
+            if ok { 1u64 } else { 0u64 }
+        }
+        .Err(_) => 0u64,
+    }
+}
+
+/// CBC over the two secret blocks `sec[klen..]` under the secret key `sec[0..klen]` from the
+/// public 16-byte `iv`, into `out`.
+priv fn arw_cbc(dir: ArwDir, klen: u64, sec: [u8], iv: [u8], mut out: [u8]) -> u64 {
+    assert (klen == 16u64 || klen == 32u64) && iv.len == 16u64 && out.len == 32u64 && sec.len == klen + 32u64
+    for i: u64 in 0..32 { out[i] = sec[klen + i] }
+    let chain: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16 { chain[i] = iv[i] }
+    let res = try std.crypto.AesKey.new(sec[0..klen])
+    match res {
+        .Ok(k) => {
+            let kk = k
+            let ok: bool = if dir == .Encrypt {
+                match (try kk.encrypt_cbc(mut chain, mut out)) { .Ok(_) => true, .Err(_) => false }
+            } else {
+                match (try kk.decrypt_cbc(mut chain, mut out)) { .Ok(_) => true, .Err(_) => false }
+            }
+            kk.wipe()
+            std.mem.volatile_zero(mut chain)
+            if ok { 1u64 } else { 0u64 }
+        }
+        .Err(_) => 0u64,
+    }
+}
+
+/// `AesCtr.xor` over the 33 secret bytes `sec[klen..]` (two blocks and a one-byte tail) under
+/// the secret key `sec[0..klen]` from the public 16-byte counter block `counter`, into `out`.
+priv fn arw_ctr(klen: u64, sec: [u8], counter: [u8], mut out: [u8]) -> u64 {
+    assert (klen == 16u64 || klen == 32u64) && counter.len == 16u64 && out.len == 33u64 && sec.len == klen + 33u64
+    for i: u64 in 0..33 { out[i] = sec[klen + i] }
+    let start: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16 { start[i] = counter[i] }
+    let res = try std.crypto.AesKey.new(sec[0..klen])
+    match res {
+        .Ok(k) => {
+            let kk = k
+            let c = std.crypto.AesCtr.new(start)
+            c.xor(kk, mut out)
+            kk.wipe()
+            1u64
+        }
+        .Err(_) => 0u64,
+    }
+}
+
+/// AES-128 key expansion into an `AesKey` (round keys and bit planes) and wipe.
+@export("ct_aes128_key_init")
+pub fn ct_aes128_key_init(key: [u8]) -> u64 {
+    assert key.len == 16u64
+    arw_key_init(key, 10u8)
+}
+
+/// AES-256 key expansion into an `AesKey` (round keys and bit planes) and wipe.
+@export("ct_aes256_key_init")
+pub fn ct_aes256_key_init(key: [u8]) -> u64 {
+    assert key.len == 32u64
+    arw_key_init(key, 14u8)
+}
+
+/// `AesKey.encrypt_ecb`: 16-byte secret key || 32-byte secret plaintext -> 32-byte ciphertext.
+@export("ct_aes128_ecb_encrypt")
+pub fn ct_aes128_ecb_encrypt(sec: [u8], mut out: [u8]) -> u64 { arw_ecb(.Encrypt, 16u64, sec, mut out) }
+/// `AesKey.decrypt_ecb`: 16-byte secret key || 32-byte secret ciphertext -> 32-byte plaintext.
+@export("ct_aes128_ecb_decrypt")
+pub fn ct_aes128_ecb_decrypt(sec: [u8], mut out: [u8]) -> u64 { arw_ecb(.Decrypt, 16u64, sec, mut out) }
+/// `AesKey.encrypt_ecb`: 32-byte secret key || 32-byte secret plaintext -> 32-byte ciphertext.
+@export("ct_aes256_ecb_encrypt")
+pub fn ct_aes256_ecb_encrypt(sec: [u8], mut out: [u8]) -> u64 { arw_ecb(.Encrypt, 32u64, sec, mut out) }
+/// `AesKey.decrypt_ecb`: 32-byte secret key || 32-byte secret ciphertext -> 32-byte plaintext.
+@export("ct_aes256_ecb_decrypt")
+pub fn ct_aes256_ecb_decrypt(sec: [u8], mut out: [u8]) -> u64 { arw_ecb(.Decrypt, 32u64, sec, mut out) }
+
+/// `AesKey.encrypt_cbc`: 16-byte secret key || 32-byte secret plaintext, public IV.
+@export("ct_aes128_cbc_encrypt")
+pub fn ct_aes128_cbc_encrypt(sec: [u8], iv: [u8], mut out: [u8]) -> u64 { arw_cbc(.Encrypt, 16u64, sec, iv, mut out) }
+/// `AesKey.decrypt_cbc`: 16-byte secret key || 32-byte secret ciphertext, public IV.
+@export("ct_aes128_cbc_decrypt")
+pub fn ct_aes128_cbc_decrypt(sec: [u8], iv: [u8], mut out: [u8]) -> u64 { arw_cbc(.Decrypt, 16u64, sec, iv, mut out) }
+/// `AesKey.encrypt_cbc`: 32-byte secret key || 32-byte secret plaintext, public IV.
+@export("ct_aes256_cbc_encrypt")
+pub fn ct_aes256_cbc_encrypt(sec: [u8], iv: [u8], mut out: [u8]) -> u64 { arw_cbc(.Encrypt, 32u64, sec, iv, mut out) }
+/// `AesKey.decrypt_cbc`: 32-byte secret key || 32-byte secret ciphertext, public IV.
+@export("ct_aes256_cbc_decrypt")
+pub fn ct_aes256_cbc_decrypt(sec: [u8], iv: [u8], mut out: [u8]) -> u64 { arw_cbc(.Decrypt, 32u64, sec, iv, mut out) }
+
+/// `AesCtr.xor`: 16-byte secret key || 33 secret bytes, public counter block.
+@export("ct_aes128_ctr_xor")
+pub fn ct_aes128_ctr_xor(sec: [u8], counter: [u8], mut out: [u8]) -> u64 { arw_ctr(16u64, sec, counter, mut out) }
+/// `AesCtr.xor`: 32-byte secret key || 33 secret bytes, public counter block.
+@export("ct_aes256_ctr_xor")
+pub fn ct_aes256_ctr_xor(sec: [u8], counter: [u8], mut out: [u8]) -> u64 { arw_ctr(32u64, sec, counter, mut out) }

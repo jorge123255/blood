@@ -442,3 +442,169 @@ test "push_u64_pad_start zero-pad, short UTF-8 pad, and quoted SWAR/chunk bounda
         assert pq.len() >= 10u64 && pq.byte(0u64) == 34u8 && pq.byte(pq.len() - 1u64) == 34u8
     }
 }
+
+/// Inputs beside the exact text Rust's `{:?}` prints for each as a `&str` (rustc 1.95.0).
+priv const QUOTED_DEBUG_RUST_ROWS: [(str, str); 59] = [
+    ("", "\"\""),
+    ("hello", "\"hello\""),
+    ("it's", "\"it's\""),
+    ("'", "\"'\""),
+    ("say \"hi\"", "\"say \\\"hi\\\"\""),
+    ("\"", "\"\\\"\""),
+    ("back\\slash", "\"back\\\\slash\""),
+    ("\\", "\"\\\\\""),
+    ("\\n", "\"\\\\n\""),
+    ("a\u{a}b", "\"a\\nb\""),
+    ("\u{d}\u{a}", "\"\\r\\n\""),
+    ("tab\u{9}here", "\"tab\\there\""),
+    ("nul\u{0}end", "\"nul\\0end\""),
+    ("\u{0}", "\"\\0\""),
+    ("\u{1}", "\"\\u{1}\""),
+    ("\u{7}", "\"\\u{7}\""),
+    ("\u{8}", "\"\\u{8}\""),
+    ("\u{b}", "\"\\u{b}\""),
+    ("\u{c}", "\"\\u{c}\""),
+    ("\u{1b}[0m", "\"\\u{1b}[0m\""),
+    ("\u{1f}", "\"\\u{1f}\""),
+    ("\u{7f}", "\"\\u{7f}\""),
+    ("\u{80}", "\"\\u{80}\""),
+    ("\u{85}", "\"\\u{85}\""),
+    ("\u{9f}", "\"\\u{9f}\""),
+    ("\u{a0}", "\"\\u{a0}\""),
+    ("\u{a1}", "\"\u{a1}\""),
+    ("a\u{a0}b", "\"a\\u{a0}b\""),
+    ("caf\u{e9}", "\"caf\u{e9}\""),
+    ("\u{65e5}\u{672c}\u{8a9e}", "\"\u{65e5}\u{672c}\u{8a9e}\""),
+    ("\u{1f600}", "\"\u{1f600}\""),
+    ("na\u{ef}ve \u{2014} dash", "\"na\u{ef}ve \u{2014} dash\""),
+    ("\u{3a9}\u{2248}\u{e7}\u{221a}", "\"\u{3a9}\u{2248}\u{e7}\u{221a}\""),
+    ("\u{1680}", "\"\\u{1680}\""),
+    ("\u{2000}", "\"\\u{2000}\""),
+    ("\u{200a}", "\"\\u{200a}\""),
+    ("\u{2028}", "\"\\u{2028}\""),
+    ("\u{2029}", "\"\\u{2029}\""),
+    ("\u{202f}", "\"\\u{202f}\""),
+    ("\u{205f}", "\"\\u{205f}\""),
+    ("\u{3000}", "\"\\u{3000}\""),
+    ("line\u{2028}sep", "\"line\\u{2028}sep\""),
+    ("\u{24}HOME \u{24}{x} \u{24}", "\"\u{24}HOME \u{24}{x} \u{24}\""),
+    ("{} %d", "\"{} %d\""),
+    ("\u{ff}", "\"\u{ff}\""),
+    ("\u{100}", "\"\u{100}\""),
+    ("\u{7ff}", "\"\u{7ff}\""),
+    ("\u{800}", "\"\u{800}\""),
+    ("\u{fffd}", "\"\u{fffd}\""),
+    ("\u{10000}", "\"\u{10000}\""),
+    ("\u{e9}\u{a}\u{e9}", "\"\u{e9}\\n\u{e9}\""),
+    ("\u{1f600}\u{7f}\u{1f600}", "\"\u{1f600}\\u{7f}\u{1f600}\""),
+    ("\"\\\"\\", "\"\\\"\\\\\\\"\\\\\""),
+    ("\u{c2a0}", "\"\u{c2a0}\""),
+    ("\u{2001}\u{2002}x\u{2009}", "\"\\u{2001}\\u{2002}x\\u{2009}\""),
+    ("\u{0}\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\u{9}\u{a}\u{b}\u{c}\u{d}\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}", "\"\\0\\u{1}\\u{2}\\u{3}\\u{4}\\u{5}\\u{6}\\u{7}\\u{8}\\t\\n\\u{b}\\u{c}\\r\\u{e}\\u{f}\\u{10}\\u{11}\\u{12}\\u{13}\\u{14}\\u{15}\\u{16}\\u{17}\\u{18}\\u{19}\\u{1a}\\u{1b}\\u{1c}\\u{1d}\\u{1e}\\u{1f}\""),
+    ("\u{7f}\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}\u{a1}", "\"\\u{7f}\\u{80}\\u{81}\\u{82}\\u{83}\\u{84}\\u{85}\\u{86}\\u{87}\\u{88}\\u{89}\\u{8a}\\u{8b}\\u{8c}\\u{8d}\\u{8e}\\u{8f}\\u{90}\\u{91}\\u{92}\\u{93}\\u{94}\\u{95}\\u{96}\\u{97}\\u{98}\\u{99}\\u{9a}\\u{9b}\\u{9c}\\u{9d}\\u{9e}\\u{9f}\\u{a0}\u{a1}\""),
+    (" !\"#\u{24}%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~", "\" !\\\"#\u{24}%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\""),
+    ("\u{a}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u{9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\"", "\"\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\t\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\\\"\""),
+]
+
+/// Inputs Rust escapes and `push_quoted_debug` copies, beside what it appends: combining marks,
+/// format characters, private-use and unassigned code points, which `std` has no table for. The
+/// comment on each row is the text Rust prints, backslashes included.
+priv const QUOTED_DEBUG_COPIED_ROWS: [(str, str); 9] = [
+    ("e\u{301}", "\"e\u{301}\""), // Rust prints "e\u{301}"
+    ("\u{ad}", "\"\u{ad}\""), // Rust prints "\u{ad}"
+    ("\u{200b}", "\"\u{200b}\""), // Rust prints "\u{200b}"
+    ("\u{feff}", "\"\u{feff}\""), // Rust prints "\u{feff}"
+    ("\u{e000}", "\"\u{e000}\""), // Rust prints "\u{e000}"
+    ("\u{378}", "\"\u{378}\""), // Rust prints "\u{378}"
+    ("\u{10ffff}", "\"\u{10ffff}\""), // Rust prints "\u{10ffff}"
+    ("\u{202e}", "\"\u{202e}\""), // Rust prints "\u{202e}"
+    ("\u{ffff}", "\"\u{ffff}\""), // Rust prints "\u{ffff}"
+]
+
+priv fn quoted_debug(x: str) -> str {
+    let out: str = ""
+    out.push_quoted_debug(x)
+    out
+}
+
+test "push_quoted_debug writes what Rust's debug format prints for a str" {
+    for row in QUOTED_DEBUG_RUST_ROWS {
+        let (input, want) = row
+        assert quoted_debug(input) == want
+    }
+}
+
+test "push_quoted_debug appends after existing text and leaves the input alone" {
+    let out: str = "key="
+    let input: str = "a\tb"
+    out.push_quoted_debug(input)
+    out.push(" ")
+    std.text.push_quoted_debug(mut out, "")
+    assert out == "key=\"a\\tb\" \"\""
+    assert input == "a\tb"
+}
+
+test "push_quoted_debug escapes every C0, DEL and C1 code point and no other below U+00A0" {
+    for c in 0u32..0xa0 {
+        let input: str = std.text.from_scalar(c)
+        let got: str = quoted_debug(input)
+        let hex: str = ""
+        hex.push_hex_u64(c.to_u64(), 1)
+        let want: str = if c == 0 { "\"\\0\"" }
+            else if c == 9 { "\"\\t\"" }
+            else if c == 10 { "\"\\n\"" }
+            else if c == 13 { "\"\\r\"" }
+            else if c == 34 { "\"\\\"\"" }
+            else if c == 92 { "\"\\\\\"" }
+            else if c < 32 || c >= 127 { "\"\\u{$hex}\"" }
+            else { "\"$input\"" }
+        assert got == want
+    }
+}
+
+test "push_quoted_debug escapes exactly the White_Space code points past U+009F" {
+    let escaped: u64 = 0
+    for c in 0xa0u32..0x11_0000 {
+        if c >= 0xd800 && c <= 0xdfff { continue }
+        let input: str = std.text.from_scalar(c)
+        let got: str = quoted_debug(input)
+        if std.text.is_whitespace(std.text.Char(c)) {
+            let hex: str = ""
+            hex.push_hex_u64(c.to_u64(), 1)
+            assert got == "\"\\u{$hex}\""
+            escaped += 1
+        } else {
+            assert got.len() == input.len() + 2
+            assert got[1..got.len() - 1] == input
+        }
+    }
+    // U+00A0, U+1680, U+2000..=U+200A, U+2028, U+2029, U+202F, U+205F, U+3000.
+    assert escaped == 18
+}
+
+test "push_quoted_debug copies code points Rust escapes through tables std lacks" {
+    for row in QUOTED_DEBUG_COPIED_ROWS {
+        let (input, want) = row
+        assert quoted_debug(input) == want
+    }
+}
+
+test "push_quoted_debug keeps runs intact around escapes at every position" {
+    // An escape at each offset of a run long enough to leave the inline string, with a
+    // multi-byte scalar on either side of it.
+    for at in 0u64..40 {
+        let input: str = ""
+        let want: str = "\""
+        for k in 0u64..40 {
+            if k == at {
+                input.push("é\u{85}日")
+                want.push("é\\u{85}日")
+            } else {
+                input.push("x")
+                want.push("x")
+            }
+        }
+        want.push("\"")
+        assert quoted_debug(input) == want
+    }
+}

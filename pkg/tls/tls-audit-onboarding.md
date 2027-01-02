@@ -375,8 +375,9 @@ verification only).
     push/PR in `.github/workflows/crypto-ctgrind.yml` (`generic`, `thin`, and `full` are manual
     `workflow_dispatch` only), and runs the 2×3 matrix `cpu: [x86-64-v3, generic]` ×
     `lto: [off, thin, full]` in `.github/workflows/compiler-release.yml` (so `generic`, `thin`,
-    and `full` are release-only, not run on push/PR). In the 33 fail-closed suites (including `aead`, `tls_aead`, and
-    `tls_record`), only key setup and `*_seal` run with poisoned secrets; `aes_gcm_open`,
+    and `full` are release-only, not run on push/PR). In the 34 fail-closed suites (including `aead`, `tls_aead`, and
+    `tls_record`), only key setup, `*_seal` and the unauthenticated raw AES modes of suite
+    `aes_raw_modes` (`AesKey` ECB and CBC in both directions, `AesCtr`) run with poisoned secrets; `aes_gcm_open`,
     `chacha20_poly1305_open`, and `HalfConn.open` run with unpoisoned keys for functional
     round-trip and tampered-tag checks only. Poisoned-secret `HalfConn.open` runs only inside the
     tracked capped `tls-record-open` suite (`--include-known-leaks`), covering all three TLS 1.3
@@ -530,13 +531,13 @@ internal free-list cache so allocations go directly to `malloc`/`free`.
 
 ### 4.2 C2SP Wycheproof (`tools/wycheproof`)
 
-Matches `.github/workflows/crypto-wycheproof.yml` and `tools/wycheproof/README.md`. Covers 52
-SHA-256-pinned `testvectors_v1` files (15,469 total tests, 14,963 executed, 506 explicitly skipped)
+Matches `.github/workflows/crypto-wycheproof.yml` and `tools/wycheproof/README.md`. Covers 56
+SHA-256-pinned `testvectors_v1` files (16,038 total tests, 15,367 executed, 671 explicitly skipped)
 at C2SP/wycheproof commit `cb2308fa39a7451e03405ef4796d62dc9924d82d` (including DER SPKI ECDH and
 `RSASSA-PSS-params` suites plus `publicKeyDer` cross-checks via `tls.Cert.parse` across all 35
 asymmetric files), plus the built-in `blake3_test_vectors.json` suite (105 checks across 35 input
-lengths `0..=102400` B at commit `ae3e8e6b3a5ae3190ca5d62820789b17886a0038`; 15,068 executed total
-across 53 suites).
+lengths `0..=102400` B at commit `ae3e8e6b3a5ae3190ca5d62820789b17886a0038`; 15,472 executed total
+across 57 suites).
 
 ```sh
 set -eu
@@ -609,9 +610,9 @@ Matches `.github/workflows/crypto-ctgrind.yml` and `tools/ctgrind/README.md`. Re
 only); `.github/workflows/compiler-release.yml` runs the 2×3 matrix `cpu: [x86-64-v3, generic]` ×
 `lto: [off, thin, full]`.
 
-The driver runs 33 fail-closed suites (in which `aes_gcm_open`, `chacha20_poly1305_open`, and
-`HalfConn.open` run with unpoisoned keys for functional checks only, while key setup and `*_seal`
-run with poisoned secrets), 2 negative controls, a zero-tolerance `objdump -d` integer `div`/`idiv`
+The driver runs 34 fail-closed suites (in which `aes_gcm_open`, `chacha20_poly1305_open`, and
+`HalfConn.open` run with unpoisoned keys for functional checks only, while key setup, `*_seal` and
+the unauthenticated raw AES modes run with poisoned secrets), 2 negative controls, a zero-tolerance `objdump -d` integer `div`/`idiv`
 gate on `x86-64` (plus `udiv`/`sdiv` on `aarch64-unknown-linux-gnu` with `--arm64-div`) across
 `std.crypto`, `std.Redacted`, `tls`, and `ctgrind_harness`, and (with `--include-known-leaks`) 4
 tracked capped suites. Because `ctgrind` does not latch

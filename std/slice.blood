@@ -2503,6 +2503,26 @@ pub fn std.slice.any<T: ?Discard>(s: [T], pred: |T| -> bool) -> bool {
     }
 }
 
+/// Whether any item of `s` equals `x` by `std.Eq`: `[2, 3, 5].contains(3)`. Works on slices, byte
+/// slices and fixed arrays, and is what [[std.Vec.contains]] runs. Compares sixteen items at a
+/// time without a branch between them, so it stops at the end of the block holding the first
+/// match. For a condition other than equality use [[std.slice.any]]; for where the item is, use
+/// [[std.slice.find_index]].
+@inline
+pub fn std.slice.contains<T: std.Eq + ?Discard>(s: [T], x: T) -> bool {
+    let n: u64 = s.len;
+    let blocks: u64 = n / 16;
+    for blk: u64 in 0..blocks {
+        let base: u64 = blk * 16;
+        let chunk: [T] = s[base..base + 16];
+        let hit: u8 = 0;
+        for k: u64 in 0..16 { hit = hit | (if std.Eq.eq(chunk[k], x) { 1u8 } else { 0u8 }) };
+        if hit != 0 { return true }
+    };
+    for i: u64 in blocks * 16..n { if std.Eq.eq(s[i], x) { return true } };
+    false
+}
+
 /// Whether every item passes `pred`. Stops at the first that does not.
 pub fn std.slice.all<T: ?Discard>(s: [T], pred: |T| -> bool) -> bool {
     for i in 0..s.len {

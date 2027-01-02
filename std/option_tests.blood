@@ -658,3 +658,128 @@ test "Option.unwrap_or_else forwards fails E and skips fallback on Some" {
     let r_err = try Option<Tok>.None.unwrap_or_else(opt_fail_tok)
     assert r_err.map(consume_tok) is .Err(OptFallbackError { code: 88 })
 }
+
+test "Option.or returns the first Some of the two and None when both are empty" {
+    let none: Option<u64> = .None
+    assert Option<u64>.Some(1).or(.Some(2)) == .Some(1)
+    assert Option<u64>.Some(1).or(.None) == .Some(1)
+    assert none.or(.Some(2)) == .Some(2)
+    assert none.or(.None) == Option<u64>.None
+    assert std.Option.or<u64>(.None, .Some(0)) == .Some(0)
+    // Chains left to right: the first value wins.
+    assert none.or(.None).or(.Some(7)).or(.Some(8)) == .Some(7)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn or_moves_without_allocating(move first: Option<OwnedNote>, move second: Option<OwnedNote>) -> u64 {
+    match first.or(move second) {
+        .Some(n) => n.id + n.body.len() + n.tags.len(),
+        .None => 0,
+    }
+}
+
+test "Option.or moves heap owners without cloning and drops the unused side" {
+    assert or_moves_without_allocating(.Some(make_note(5, "a")), .Some(make_note(6, "bb"))) == 5 + 34 + 3
+    assert or_moves_without_allocating(.None, .Some(make_note(6, "bb"))) == 6 + 35 + 3
+    assert or_moves_without_allocating(.Some(make_note(5, "a")), .None) == 5 + 34 + 3
+    assert or_moves_without_allocating(.None, .None) == 0
+}
+
+priv fn opt_some_tok() -> Option<Tok> fails { OptFallbackError } { .Some(Tok { n: opt_check_nonzero(64)? }) }
+priv fn opt_fail_opt_tok() -> Option<Tok> fails { OptFallbackError } { fail OptFallbackError { code: 88 } }
+
+test "Option.or_else runs its closure only on None and forwards fails E" {
+    let calls: u64 = 0
+    let kept = Option<u64>.Some(3).or_else() {
+        calls += 1
+        Option<u64>.Some(9)
+    }
+    assert kept == .Some(3)
+    assert calls == 0
+
+    let none: Option<u64> = .None
+    let filled = none.or_else() {
+        calls += 1
+        Option<u64>.Some(9)
+    }
+    assert filled == .Some(9)
+    assert calls == 1
+
+    let still_none = none.or_else() {
+        calls += 1
+        Option<u64>.None
+    }
+    assert still_none is .None
+    assert calls == 2
+
+    // A failing closure is skipped on Some and propagates on None.
+    assert (try {
+        Option<u64>.Some(12).or_else() { fail OptFallbackError { code: 3 } }
+    }) is .Ok(.Some(12))
+    assert (try {
+        none.or_else() { Option<u64>.Some(opt_check_nonzero(0)?) }
+    }) is .Err(OptFallbackError { code: 0 })
+
+    // Linear payloads pass through without being dropped.
+    let r_some = try Option<Tok>.Some(Tok { n: 14 }).or_else(opt_fail_opt_tok)
+    assert r_some.map(get_tok_or_zero) is .Ok(14)
+    let r_made = try Option<Tok>.None.or_else(opt_some_tok)
+    assert r_made.map(get_tok_or_zero) is .Ok(64)
+    let r_err = try Option<Tok>.None.or_else(opt_fail_opt_tok)
+    assert r_err.map(get_tok_or_zero) is .Err(OptFallbackError { code: 88 })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn modify_in_place_without_allocating(mut o: Option<OwnedNote>) -> bool {
+    o.modify(|mut n: OwnedNote| -> () {
+        n.id += 100
+        n.tags[0] = 77
+    })
+}
+
+test "Option.modify edits the held value in place and reports whether there was one" {
+    let count: Option<u64> = .Some(41)
+    assert count.modify(|mut n: u64| -> () { n += 1 })
+    assert count == .Some(42)
+
+    let empty: Option<u64> = .None
+    let calls: u64 = 0
+    assert !empty.modify(|mut n: u64| -> () {
+        calls += 1
+        n += 1
+    })
+    assert calls == 0
+    assert empty is .None
+
+    // A heap owner grows where it is kept, and repeated calls see earlier edits.
+    let list: Option<Vec<u64>> = .Some([1, 2])
+    assert list.modify { mut v => v.push(3) }
+    assert std.Option.modify<Vec<u64>>(mut list, |mut v: Vec<u64>| -> () { v.push(4) })
+    assert list == .Some([1, 2, 3, 4])
+
+    // No clone and no allocation: the same buffers come back.
+    let note: Option<OwnedNote> = .Some(make_note(5, "a"))
+    assert modify_in_place_without_allocating(mut note)
+    let .Some(n) = note else { assert false; return }
+    assert n.id == 105
+    assert n.tags == [77, 15, 25]
+    assert n.body.ends_with("-a")
+}
+
+priv fn modify_push_capped(mut o: Option<Vec<u64>>, cap: u64) -> bool fails { OptFallbackError } {
+    o.modify(|mut v: Vec<u64>| -> () {
+        v.push(9)
+        if v.len() > cap { fail OptFallbackError { code: v.len() } }
+    })?
+}
+
+test "Option.modify keeps the value, edits included, when its closure fails" {
+    let list: Option<Vec<u64>> = .Some([1, 2])
+    assert (try modify_push_capped(mut list, 8)) is .Ok(true)
+    assert list == .Some([1, 2, 9])
+    assert (try modify_push_capped(mut list, 3)) is .Err(OptFallbackError { code: 4 })
+    assert list == .Some([1, 2, 9, 9])
+    let empty: Option<Vec<u64>> = .None
+    assert (try modify_push_capped(mut empty, 0)) is .Ok(false)
+    assert empty is .None
+}

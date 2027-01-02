@@ -264,6 +264,108 @@ test "spki wrapper rejects trailing issuerUniqueID and asn runners validate poli
     assert rsa_sha1_bad.failed == 1 && rsa_sha1_bad.skipped == 0
 }
 
+test "aes-cbc-pkcs5 inline vectors, AES-192 skip, and tampered vectors" {
+    let json = "{\"numberOfTests\":6,\"testGroups\":[{\"keySize\":128,\"ivSize\":128,\"tests\":[{\"tcId\":1,\"flags\":[\"Pseudorandom\"],\"key\":\"e34f15c7bd819930fe9d66e0c166e61c\",\"iv\":\"da9520f7d3520277035173299388bee2\",\"msg\":\"\",\"ct\":\"b10ab60153276941361000414aed0a9d\",\"result\":\"valid\"},{\"tcId\":20,\"flags\":[\"Pseudorandom\"],\"key\":\"831e664c9e3f0c3094c0b27b9d908eb2\",\"iv\":\"54f2459e40e002763144f4752cde2fb5\",\"msg\":\"26603bb76dd0a0180791c4ed4d3b058807\",\"ct\":\"8d55dc10584e243f55d2bdbb5758b7fabcd58c8d3785f01c7e3640b2a1dadcd9\",\"result\":\"valid\"},{\"tcId\":26,\"flags\":[\"BadPadding\"],\"key\":\"db4f3e5e3795cc09a073fa6a81e5a6bc\",\"iv\":\"23468aa734f5f0f19827316ff168e94f\",\"msg\":\"\",\"ct\":\"aa62606a287476777b92d8e4c4e53028\",\"result\":\"invalid\"},{\"tcId\":25,\"flags\":[\"NoPadding\"],\"key\":\"db4f3e5e3795cc09a073fa6a81e5a6bc\",\"iv\":\"23468aa734f5f0f19827316ff168e94f\",\"msg\":\"\",\"ct\":\"\",\"result\":\"invalid\"}]},{\"keySize\":192,\"ivSize\":128,\"tests\":[{\"tcId\":73,\"flags\":[\"Pseudorandom\"],\"key\":\"3d6bf9edae6d881eade0ff8c7076a4835b71320c1f36b631\",\"iv\":\"db20f9a6f4d6b4e478f1a4b9d4051d34\",\"msg\":\"\",\"ct\":\"ff0c315873b4b1872abef2353b792ef0\",\"result\":\"valid\"}]},{\"keySize\":256,\"ivSize\":128,\"tests\":[{\"tcId\":146,\"flags\":[\"Pseudorandom\"],\"key\":\"612e837843ceae7f61d49625faa7e7494f9253e20cb3adcea686512b043936cd\",\"iv\":\"9ec7b863ac845cad5e4673da21f5b6a9\",\"msg\":\"cc37fae15f745a2f40e2c8b192f2b38d\",\"ct\":\"299295be47e9f5441fe83a7a811c4aeb2650333e681e69fa6b767d28a6ccf282\",\"result\":\"valid\"}]}]}"
+    let c = run_aes_cbc_pkcs5("aes_cbc", json, 6)
+    assert c.passed == 5 && c.skipped == 1 && c.failed == 0
+    let bad_ct = run_aes_cbc_pkcs5("aes_cbc", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"ivSize\":128,\"tests\":[{\"tcId\":20,\"flags\":[\"Pseudorandom\"],\"key\":\"831e664c9e3f0c3094c0b27b9d908eb2\",\"iv\":\"54f2459e40e002763144f4752cde2fb5\",\"msg\":\"26603bb76dd0a0180791c4ed4d3b058807\",\"ct\":\"8d55dc10584e243f55d2bdbb5758b7fabcd58c8d3785f01c7e3640b2a1dadcd0\",\"result\":\"valid\"}]}]}", 1)
+    assert bad_ct.failed == 1 && bad_ct.passed == 0
+    let bad_msg = run_aes_cbc_pkcs5("aes_cbc", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"ivSize\":128,\"tests\":[{\"tcId\":20,\"flags\":[\"Pseudorandom\"],\"key\":\"831e664c9e3f0c3094c0b27b9d908eb2\",\"iv\":\"54f2459e40e002763144f4752cde2fb5\",\"msg\":\"26603bb76dd0a0180791c4ed4d3b058800\",\"ct\":\"8d55dc10584e243f55d2bdbb5758b7fabcd58c8d3785f01c7e3640b2a1dadcd9\",\"result\":\"valid\"}]}]}", 1)
+    assert bad_msg.failed == 1 && bad_msg.passed == 0
+    let bad_iv = run_aes_cbc_pkcs5("aes_cbc", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"ivSize\":128,\"tests\":[{\"tcId\":20,\"flags\":[\"Pseudorandom\"],\"key\":\"831e664c9e3f0c3094c0b27b9d908eb2\",\"iv\":\"54f2459e40e002763144f4752cde2fb0\",\"msg\":\"26603bb76dd0a0180791c4ed4d3b058807\",\"ct\":\"8d55dc10584e243f55d2bdbb5758b7fabcd58c8d3785f01c7e3640b2a1dadcd9\",\"result\":\"valid\"}]}]}", 1)
+    assert bad_iv.failed == 1 && bad_iv.passed == 0
+    let padding_as_valid = run_aes_cbc_pkcs5("aes_cbc", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"ivSize\":128,\"tests\":[{\"tcId\":26,\"flags\":[\"BadPadding\"],\"key\":\"db4f3e5e3795cc09a073fa6a81e5a6bc\",\"iv\":\"23468aa734f5f0f19827316ff168e94f\",\"msg\":\"\",\"ct\":\"aa62606a287476777b92d8e4c4e53028\",\"result\":\"valid\"}]}]}", 1)
+    assert padding_as_valid.failed == 1 && padding_as_valid.passed == 0
+    let valid_as_invalid = run_aes_cbc_pkcs5("aes_cbc", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"ivSize\":128,\"tests\":[{\"tcId\":20,\"flags\":[\"Pseudorandom\"],\"key\":\"831e664c9e3f0c3094c0b27b9d908eb2\",\"iv\":\"54f2459e40e002763144f4752cde2fb5\",\"msg\":\"26603bb76dd0a0180791c4ed4d3b058807\",\"ct\":\"8d55dc10584e243f55d2bdbb5758b7fabcd58c8d3785f01c7e3640b2a1dadcd9\",\"result\":\"invalid\"}]}]}", 1)
+    assert valid_as_invalid.failed == 1 && valid_as_invalid.passed == 0
+    let acceptable = run_aes_cbc_pkcs5("aes_cbc", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"ivSize\":128,\"tests\":[{\"tcId\":20,\"flags\":[\"Pseudorandom\"],\"key\":\"831e664c9e3f0c3094c0b27b9d908eb2\",\"iv\":\"54f2459e40e002763144f4752cde2fb5\",\"msg\":\"26603bb76dd0a0180791c4ed4d3b058807\",\"ct\":\"8d55dc10584e243f55d2bdbb5758b7fabcd58c8d3785f01c7e3640b2a1dadcd9\",\"result\":\"acceptable\"}]}]}", 1)
+    assert acceptable.failed == 1 && acceptable.passed == 0
+    let miscounted = run_aes_cbc_pkcs5("aes_cbc", json, 7)
+    assert miscounted.failed == 2 && miscounted.passed == 5
+}
+
+test "pkcs7 padding helpers" {
+    assert pkcs7_pad([]).len() == 16 && pkcs7_pad([])[15] == 16
+    let fifteen: [u8; 15] = [7; 15]
+    assert pkcs7_pad(fifteen).len() == 16 && pkcs7_pad(fifteen)[15] == 1
+    let full: [u8; 16] = [7; 16]
+    let padded = pkcs7_pad(full)
+    assert padded.len() == 32 && padded[15] == 7 && padded[16] == 16
+    assert pkcs7_message_len(padded.view_of()) == .Some(16)
+    assert pkcs7_message_len(pkcs7_pad([]).view_of()) == .Some(0)
+    assert pkcs7_message_len([]) is .None
+    assert pkcs7_message_len(fifteen) is .None
+    let block: [u8; 16] = [2; 16]
+    assert pkcs7_message_len(block) == .Some(14)
+    block[15] = 0
+    assert pkcs7_message_len(block) is .None
+    block[15] = 17
+    assert pkcs7_message_len(block) is .None
+    block[15] = 3
+    assert pkcs7_message_len(block) is .None
+}
+
+test "aes-cbc-hmac inline vectors and tampered vectors" {
+    let hs256 = run_aes_cbc_hmac("hs256", "{\"numberOfTests\":2,\"testGroups\":[{\"keySize\":256,\"ivSize\":128,\"tagSize\":128,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"89f45dcdf574f30ad72e887682f90f4e954baeec4c95415c783cec37b9b5f2fc\",\"iv\":\"d7a99e3a87f7512400046c71185eca94\",\"aad\":\"b6\",\"msg\":\"0fc58cccfb439eec6b4485dc2ad1585090208708\",\"ct\":\"cb108f496b111830ee53541bbe1410dc096362b5b8d7a0fe16e8d01f286da4b8\",\"tag\":\"14a99e2c354b5751dd2aef452629ebde\",\"result\":\"valid\"},{\"tcId\":68,\"flags\":[\"ModifiedTag\"],\"key\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"iv\":\"505152535455565758595a5b5c5d5e5f\",\"aad\":\"\",\"msg\":\"202122232425262728292a2b2c2d2e2f\",\"ct\":\"76201e3f4205e0ffd08c02ece1b850b4a65bd7adb0cfb05db4d280cec0c46e2c\",\"tag\":\"f552dbfe61ca74269348f7b4dacb8102\",\"result\":\"invalid\"}]}]}", 2)
+    assert hs256.passed == 2 && hs256.skipped == 0 && hs256.failed == 0
+    let hs256_tag = run_aes_cbc_hmac("hs256", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":256,\"ivSize\":128,\"tagSize\":128,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"89f45dcdf574f30ad72e887682f90f4e954baeec4c95415c783cec37b9b5f2fc\",\"iv\":\"d7a99e3a87f7512400046c71185eca94\",\"aad\":\"b6\",\"msg\":\"0fc58cccfb439eec6b4485dc2ad1585090208708\",\"ct\":\"cb108f496b111830ee53541bbe1410dc096362b5b8d7a0fe16e8d01f286da4b8\",\"tag\":\"14a99e2c354b5751dd2aef452629ebd0\",\"result\":\"valid\"}]}]}", 1)
+    assert hs256_tag.failed == 1 && hs256_tag.passed == 0
+    let hs256_msg = run_aes_cbc_hmac("hs256", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":256,\"ivSize\":128,\"tagSize\":128,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"89f45dcdf574f30ad72e887682f90f4e954baeec4c95415c783cec37b9b5f2fc\",\"iv\":\"d7a99e3a87f7512400046c71185eca94\",\"aad\":\"b6\",\"msg\":\"0fc58cccfb439eec6b4485dc2ad1585090208700\",\"ct\":\"cb108f496b111830ee53541bbe1410dc096362b5b8d7a0fe16e8d01f286da4b8\",\"tag\":\"14a99e2c354b5751dd2aef452629ebde\",\"result\":\"valid\"}]}]}", 1)
+    assert hs256_msg.failed == 1 && hs256_msg.passed == 0
+    let hs256_aad = run_aes_cbc_hmac("hs256", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":256,\"ivSize\":128,\"tagSize\":128,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"89f45dcdf574f30ad72e887682f90f4e954baeec4c95415c783cec37b9b5f2fc\",\"iv\":\"d7a99e3a87f7512400046c71185eca94\",\"aad\":\"b0\",\"msg\":\"0fc58cccfb439eec6b4485dc2ad1585090208708\",\"ct\":\"cb108f496b111830ee53541bbe1410dc096362b5b8d7a0fe16e8d01f286da4b8\",\"tag\":\"14a99e2c354b5751dd2aef452629ebde\",\"result\":\"valid\"}]}]}", 1)
+    assert hs256_aad.failed == 1 && hs256_aad.passed == 0
+    let hs256_forged = run_aes_cbc_hmac("hs256", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":256,\"ivSize\":128,\"tagSize\":128,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"89f45dcdf574f30ad72e887682f90f4e954baeec4c95415c783cec37b9b5f2fc\",\"iv\":\"d7a99e3a87f7512400046c71185eca94\",\"aad\":\"b6\",\"msg\":\"0fc58cccfb439eec6b4485dc2ad1585090208708\",\"ct\":\"cb108f496b111830ee53541bbe1410dc096362b5b8d7a0fe16e8d01f286da4b8\",\"tag\":\"14a99e2c354b5751dd2aef452629ebde\",\"result\":\"invalid\"}]}]}", 1)
+    assert hs256_forged.failed == 1 && hs256_forged.passed == 0
+    let hs256_short = run_aes_cbc_hmac("hs256", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":256,\"ivSize\":128,\"tagSize\":128,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"f45dcdf574f30ad72e887682f90f4e954baeec4c95415c783cec37b9b5f2fc\",\"iv\":\"d7a99e3a87f7512400046c71185eca94\",\"aad\":\"b6\",\"msg\":\"0fc58cccfb439eec6b4485dc2ad1585090208708\",\"ct\":\"cb108f496b111830ee53541bbe1410dc096362b5b8d7a0fe16e8d01f286da4b8\",\"tag\":\"14a99e2c354b5751dd2aef452629ebde\",\"result\":\"valid\"}]}]}", 1)
+    assert hs256_short.failed == 1 && hs256_short.passed == 0
+    let hs512 = run_aes_cbc_hmac("hs512", "{\"numberOfTests\":2,\"testGroups\":[{\"keySize\":512,\"ivSize\":128,\"tagSize\":256,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"5b364105c7bea02c3c308160550aa337efcb1e40b7362a48fc1b659883ebcbc2589a9ec713948c4a0a5bbbab9f9ac0943cc0e6a70174bc6a1c7f81c2b4a8c052\",\"iv\":\"b3208c6aa0d0e68f8bab8f516d595e36\",\"aad\":\"2b\",\"msg\":\"c425d687734316832c6b7a5c5fc0184f0141a5c8\",\"ct\":\"2d7e8e167ea76b70f0f2f54a3c788bf0c55ebd448a6c805917a7dd84f91a87cd\",\"tag\":\"fa82f6b384b815897b862c299b97a38a332b1bc5cb87ed54e84eb759ddf20054\",\"result\":\"valid\"},{\"tcId\":68,\"flags\":[\"ModifiedTag\"],\"key\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f\",\"iv\":\"505152535455565758595a5b5c5d5e5f\",\"aad\":\"\",\"msg\":\"202122232425262728292a2b2c2d2e2f\",\"ct\":\"eb1bd95e4c87a60ed850b557902d5528cd831c08e98fe900e3089461b0afaa4d\",\"tag\":\"722a633aeb305f7f9f768d3bbef80301ff6dac20d7319954bcaf34521b3d8058\",\"result\":\"invalid\"}]}]}", 2)
+    assert hs512.passed == 2 && hs512.skipped == 0 && hs512.failed == 0
+    let hs512_tag = run_aes_cbc_hmac("hs512", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":512,\"ivSize\":128,\"tagSize\":256,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"5b364105c7bea02c3c308160550aa337efcb1e40b7362a48fc1b659883ebcbc2589a9ec713948c4a0a5bbbab9f9ac0943cc0e6a70174bc6a1c7f81c2b4a8c052\",\"iv\":\"b3208c6aa0d0e68f8bab8f516d595e36\",\"aad\":\"2b\",\"msg\":\"c425d687734316832c6b7a5c5fc0184f0141a5c8\",\"ct\":\"2d7e8e167ea76b70f0f2f54a3c788bf0c55ebd448a6c805917a7dd84f91a87cd\",\"tag\":\"fa82f6b384b815897b862c299b97a38a332b1bc5cb87ed54e84eb759ddf20050\",\"result\":\"valid\"}]}]}", 1)
+    assert hs512_tag.failed == 1 && hs512_tag.passed == 0
+    let hs512_msg = run_aes_cbc_hmac("hs512", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":512,\"ivSize\":128,\"tagSize\":256,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"5b364105c7bea02c3c308160550aa337efcb1e40b7362a48fc1b659883ebcbc2589a9ec713948c4a0a5bbbab9f9ac0943cc0e6a70174bc6a1c7f81c2b4a8c052\",\"iv\":\"b3208c6aa0d0e68f8bab8f516d595e36\",\"aad\":\"2b\",\"msg\":\"c425d687734316832c6b7a5c5fc0184f0141a5c0\",\"ct\":\"2d7e8e167ea76b70f0f2f54a3c788bf0c55ebd448a6c805917a7dd84f91a87cd\",\"tag\":\"fa82f6b384b815897b862c299b97a38a332b1bc5cb87ed54e84eb759ddf20054\",\"result\":\"valid\"}]}]}", 1)
+    assert hs512_msg.failed == 1 && hs512_msg.passed == 0
+    let hs512_aad = run_aes_cbc_hmac("hs512", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":512,\"ivSize\":128,\"tagSize\":256,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"5b364105c7bea02c3c308160550aa337efcb1e40b7362a48fc1b659883ebcbc2589a9ec713948c4a0a5bbbab9f9ac0943cc0e6a70174bc6a1c7f81c2b4a8c052\",\"iv\":\"b3208c6aa0d0e68f8bab8f516d595e36\",\"aad\":\"20\",\"msg\":\"c425d687734316832c6b7a5c5fc0184f0141a5c8\",\"ct\":\"2d7e8e167ea76b70f0f2f54a3c788bf0c55ebd448a6c805917a7dd84f91a87cd\",\"tag\":\"fa82f6b384b815897b862c299b97a38a332b1bc5cb87ed54e84eb759ddf20054\",\"result\":\"valid\"}]}]}", 1)
+    assert hs512_aad.failed == 1 && hs512_aad.passed == 0
+    let hs512_forged = run_aes_cbc_hmac("hs512", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":512,\"ivSize\":128,\"tagSize\":256,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"5b364105c7bea02c3c308160550aa337efcb1e40b7362a48fc1b659883ebcbc2589a9ec713948c4a0a5bbbab9f9ac0943cc0e6a70174bc6a1c7f81c2b4a8c052\",\"iv\":\"b3208c6aa0d0e68f8bab8f516d595e36\",\"aad\":\"2b\",\"msg\":\"c425d687734316832c6b7a5c5fc0184f0141a5c8\",\"ct\":\"2d7e8e167ea76b70f0f2f54a3c788bf0c55ebd448a6c805917a7dd84f91a87cd\",\"tag\":\"fa82f6b384b815897b862c299b97a38a332b1bc5cb87ed54e84eb759ddf20054\",\"result\":\"invalid\"}]}]}", 1)
+    assert hs512_forged.failed == 1 && hs512_forged.passed == 0
+    let hs512_short = run_aes_cbc_hmac("hs512", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":512,\"ivSize\":128,\"tagSize\":256,\"tests\":[{\"tcId\":36,\"flags\":[\"Pseudorandom\"],\"key\":\"364105c7bea02c3c308160550aa337efcb1e40b7362a48fc1b659883ebcbc2589a9ec713948c4a0a5bbbab9f9ac0943cc0e6a70174bc6a1c7f81c2b4a8c052\",\"iv\":\"b3208c6aa0d0e68f8bab8f516d595e36\",\"aad\":\"2b\",\"msg\":\"c425d687734316832c6b7a5c5fc0184f0141a5c8\",\"ct\":\"2d7e8e167ea76b70f0f2f54a3c788bf0c55ebd448a6c805917a7dd84f91a87cd\",\"tag\":\"fa82f6b384b815897b862c299b97a38a332b1bc5cb87ed54e84eb759ddf20054\",\"result\":\"valid\"}]}]}", 1)
+    assert hs512_short.failed == 1 && hs512_short.passed == 0
+}
+
+test "aes key wrap inline vectors, skips, and tampered vectors" {
+    let json = "{\"numberOfTests\":6,\"testGroups\":[{\"keySize\":128,\"tests\":[{\"tcId\":1,\"flags\":[\"Normal\"],\"key\":\"6f67486d1e914419cb43c28509c7c1ea\",\"msg\":\"8dc0632d92ee0be4f740028410b08270\",\"ct\":\"9de453ced5d4ab46a5601708eeefefb5e593e6ae8e86b26b\",\"result\":\"valid\"},{\"tcId\":30,\"flags\":[\"ModifiedIv\"],\"key\":\"4f710eb6b5e28703becfc3dc52fa8bc1\",\"msg\":\"a828cbda9b5ff0ae374f84fa01d070a5\",\"ct\":\"0aac329ccd513edbdd6367df67999eaac9e7b51984c4d38d\",\"result\":\"invalid\"},{\"tcId\":22,\"flags\":[\"InvalidWrappingSize\"],\"key\":\"fe60fc8df7d9f4ebb5416ca4e82182f7\",\"msg\":\"\",\"ct\":\"\",\"result\":\"invalid\"},{\"tcId\":12,\"flags\":[\"ShortKey\"],\"key\":\"574957151fc2afe0fa3dc7a9a7da6495\",\"msg\":\"0001020304050607\",\"ct\":\"6f0b501f1f2f59e3ae605aa679ce43a6\",\"result\":\"acceptable\"}]},{\"keySize\":192,\"tests\":[{\"tcId\":43,\"flags\":[\"Normal\"],\"key\":\"f75a2f49a630c7dc91626b00ce029f0bd2981d7c74a93ebe\",\"msg\":\"9adbc00c710b1101bdf6a4ed65b32d72\",\"ct\":\"00be1caddfd5ad7697877017795f9cee4bce5a61687a6126\",\"result\":\"valid\"}]},{\"keySize\":256,\"tests\":[{\"tcId\":104,\"flags\":[\"Normal\"],\"key\":\"38e1b1d075d9d852b9a6c01c8ff6965af01bac457a4e339ae3e1d7b2ffacc0cd\",\"msg\":\"80ad6820f1c90981e2ca42b817a345c1179d0a11d8e23a8adc0505e13d87295a\",\"ct\":\"7155ee932b0358d98182a23f7f427c774ab340a4757d0b6a63facd3de90578438cf03201c3f88057\",\"result\":\"valid\"}]}]}"
+    let c = run_aes_key_wrap("aes_wrap", json, 6)
+    assert c.passed == 3 && c.skipped == 3 && c.failed == 0
+    let bad_ct = run_aes_key_wrap("aes_wrap", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"tests\":[{\"tcId\":1,\"flags\":[\"Normal\"],\"key\":\"6f67486d1e914419cb43c28509c7c1ea\",\"msg\":\"8dc0632d92ee0be4f740028410b08270\",\"ct\":\"9de453ced5d4ab46a5601708eeefefb5e593e6ae8e86b260\",\"result\":\"valid\"}]}]}", 1)
+    assert bad_ct.failed == 1 && bad_ct.passed == 0
+    let bad_msg = run_aes_key_wrap("aes_wrap", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"tests\":[{\"tcId\":1,\"flags\":[\"Normal\"],\"key\":\"6f67486d1e914419cb43c28509c7c1ea\",\"msg\":\"8dc0632d92ee0be4f740028410b08271\",\"ct\":\"9de453ced5d4ab46a5601708eeefefb5e593e6ae8e86b26b\",\"result\":\"valid\"}]}]}", 1)
+    assert bad_msg.failed == 1 && bad_msg.passed == 0
+    let valid_as_invalid = run_aes_key_wrap("aes_wrap", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"tests\":[{\"tcId\":1,\"flags\":[\"Normal\"],\"key\":\"6f67486d1e914419cb43c28509c7c1ea\",\"msg\":\"8dc0632d92ee0be4f740028410b08270\",\"ct\":\"9de453ced5d4ab46a5601708eeefefb5e593e6ae8e86b26b\",\"result\":\"invalid\"}]}]}", 1)
+    assert valid_as_invalid.failed == 1 && valid_as_invalid.passed == 0
+    let invalid_as_valid = run_aes_key_wrap("aes_wrap", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"tests\":[{\"tcId\":30,\"flags\":[\"ModifiedIv\"],\"key\":\"4f710eb6b5e28703becfc3dc52fa8bc1\",\"msg\":\"a828cbda9b5ff0ae374f84fa01d070a5\",\"ct\":\"0aac329ccd513edbdd6367df67999eaac9e7b51984c4d38d\",\"result\":\"valid\"}]}]}", 1)
+    assert invalid_as_valid.failed == 1 && invalid_as_valid.passed == 0
+    let short_as_valid = run_aes_key_wrap("aes_wrap", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"tests\":[{\"tcId\":12,\"flags\":[\"ShortKey\"],\"key\":\"574957151fc2afe0fa3dc7a9a7da6495\",\"msg\":\"0001020304050607\",\"ct\":\"6f0b501f1f2f59e3ae605aa679ce43a6\",\"result\":\"valid\"}]}]}", 1)
+    assert short_as_valid.failed == 1 && short_as_valid.skipped == 0
+    let unknown_flag = run_aes_key_wrap("aes_wrap", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"tests\":[{\"tcId\":12,\"flags\":[\"Other\"],\"key\":\"574957151fc2afe0fa3dc7a9a7da6495\",\"msg\":\"0001020304050607\",\"ct\":\"6f0b501f1f2f59e3ae605aa679ce43a6\",\"result\":\"acceptable\"}]}]}", 1)
+    assert unknown_flag.failed == 1 && unknown_flag.skipped == 0
+    let acceptable_full = run_aes_key_wrap("aes_wrap", "{\"numberOfTests\":1,\"testGroups\":[{\"keySize\":128,\"tests\":[{\"tcId\":1,\"flags\":[\"ShortKey\"],\"key\":\"6f67486d1e914419cb43c28509c7c1ea\",\"msg\":\"8dc0632d92ee0be4f740028410b08270\",\"ct\":\"9de453ced5d4ab46a5601708eeefefb5e593e6ae8e86b26b\",\"result\":\"acceptable\"}]}]}", 1)
+    assert acceptable_full.failed == 1 && acceptable_full.passed == 0
+}
+
+test "AesCtr cross-check against AES-GCM catches a wrong keystream" {
+    let key = hex_to_bytes("5b9604fe14eadba931b0ccf34843dab9")?
+    let iv = hex_to_bytes("028318abc1824029138141a2")?
+    let msg = hex_to_bytes("001d0c231287c1182784554ca3a21908")?
+    let ct = hex_to_bytes("26073cc1d851beff176384dc9896d5ff")?
+    assert aes_ctr_matches_gcm(key.view_of(), iv.view_of(), msg.view_of(), ct.view_of())
+    let wrong_ct = hex_to_bytes("26073cc1d851beff176384dc9896d5fe")?
+    assert !aes_ctr_matches_gcm(key.view_of(), iv.view_of(), msg.view_of(), wrong_ct.view_of())
+    let wrong_iv = hex_to_bytes("028318abc1824029138141a3")?
+    assert !aes_ctr_matches_gcm(key.view_of(), wrong_iv.view_of(), msg.view_of(), ct.view_of())
+    assert !aes_ctr_matches_gcm(key.view_of(), iv.view_of()[0..11], msg.view_of(), ct.view_of())
+    assert !aes_ctr_matches_gcm(key.view_of()[0..15], iv.view_of(), msg.view_of(), ct.view_of())
+}
+
 test "run_exit_code fails closed when zero vectors pass" {
     assert run_exit_code(0, 0) == 1
     assert suite_tag(0, 0) == "FAIL"

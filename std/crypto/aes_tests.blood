@@ -1,0 +1,657 @@
+/// Tests for the raw AES block, ECB, CBC and CTR API in `aes.blood`.
+///
+/// Every expected ciphertext or digest below came out of `openssl enc -aes-{128,256}-{ecb,cbc,ctr}
+/// -nopad` (OpenSSL 3.0.13), including the FIPS 197 and NIST SP 800-38A vectors; inputs that are
+/// not spelled out are [[aes_test_noise]]. The hardware tests pass on hosts without AES
+/// instructions by checking that the hardware path declines and changes nothing.
+namespace std.crypto;
+
+/// NIST SP 800-38A appendix F AES-128 key.
+priv const AES_TEST_KEY128: str = "2b7e151628aed2a6abf7158809cf4f3c"
+/// NIST SP 800-38A appendix F AES-256 key.
+priv const AES_TEST_KEY256: str = "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4"
+/// NIST SP 800-38A appendix F four-block plaintext.
+priv const AES_TEST_PLAIN: str = "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
+/// NIST SP 800-38A appendix F.2 CBC initialization vector.
+priv const AES_TEST_CBC_IV: str = "000102030405060708090a0b0c0d0e0f"
+/// NIST SP 800-38A appendix F.5 initial counter block.
+priv const AES_TEST_CTR_IV: str = "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+/// Upper bounds the piecewise tests draw each piece length under.
+priv const AES_TEST_PIECE_MAX: [u64; 8] = [1, 15, 16, 17, 33, 300, 1100, 5000]
+
+/// The route a CTR call takes: the public dispatch, the bit-sliced path alone, or the hardware
+/// path alone.
+@derive(Copy, Eq)
+priv enum AesTestPath {
+    Dispatch
+    Soft
+    Hard
+}
+
+/// `n` bytes with no short period: byte `i` is the top byte of `(i + seed) * 0x9e3779b97f4a7c15`.
+priv fn aes_test_noise(n: u64, seed: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.filled(n, 0u8)
+    for i in 0..n { v[i] = ((i + seed).wrapping_mul(0x9e3779b97f4a7c15) >> 56).to_u8() }
+    v
+}
+
+priv fn aes_test_hex(parts: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { out.append_move(gcmt_hex(p)) }
+    out
+}
+
+priv fn aes_test_iv(hex: str) -> [u8; 16] {
+    let iv: [u8; 16] = [0u8; 16]
+    let _ = std.slice.copy_bytes(mut iv, gcmt_hex(hex))
+    iv
+}
+
+/// A random counter block or IV; three times in four its low 32, 64 or 128 bits sit within
+/// 4400 blocks (70400 bytes) below a carry.
+priv fn aes_test_draw_iv(mut rng: std.rand.Rng) -> [u8; 16] {
+    let iv: [u8; 16] = [0u8; 16]
+    for i in 0..16 { iv[i] = rng.below(256).to_u8() }
+    let edge = rng.below(4)
+    if edge > 0 { std.bytes.store_u32_be_slice(mut iv, 12, 0xffff_ffffu32 - rng.below(4400).to_u32()) }
+    if edge > 1 { std.bytes.store_u32_be_slice(mut iv, 8, 0xffff_ffffu32) }
+    if edge > 2 { std.bytes.store_u64_be_slice(mut iv, 0, std.u64.MAX) }
+    iv
+}
+
+/// The paths to run for `k`: the hardware path only where it exists.
+priv fn aes_test_paths(k: AesKey) -> Vec<AesTestPath> {
+    let paths: Vec<AesTestPath> = [AesTestPath.Dispatch, AesTestPath.Soft]
+    if k.has_hw() { paths.push(AesTestPath.Hard) }
+    paths
+}
+
+priv fn aes_test_ctr_xor(path: AesTestPath, k: AesKey, mut c: AesCtr, mut data: [u8]) {
+    let rounds = k.rounds().to_u64()
+    match path {
+        .Dispatch => c.xor(k, mut data)
+        .Soft => aes_ctr_xor_sw(k.planes, rounds, mut c, mut data)
+        .Hard => { assert aes_ctr_xor_hw(k.rk[0..16 * (rounds + 1)], mut c, mut data) }
+    }
+}
+
+/// `data` after one CTR call from `iv` along `path`.
+priv fn aes_test_ctr_once(path: AesTestPath, k: AesKey, iv: [u8; 16], data: [u8]) -> Vec<u8> {
+    let out = data.to_vec()
+    let c = AesCtr.new(iv)
+    aes_test_ctr_xor(path, k, mut c, mut out[..])
+    out
+}
+
+test "the test noise matches the generator the openssl inputs came from" {
+    assert std.enc.hex_str(aes_test_noise(8, 3)) == "da7817b553f18f2e"
+}
+
+test "AES single blocks match FIPS 197 appendices B, C.1 and C.3 in both directions" {
+    for case in [
+        (AES_TEST_KEY128, "3243f6a8885a308d313198a2e0370734", "3925841d02dc09fbdc118597196a0b32"),
+        ("000102030405060708090a0b0c0d0e0f", "00112233445566778899aabbccddeeff", "69c4e0d86a7b0430d8cdb78070b4c55a"),
+        ("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "00112233445566778899aabbccddeeff", "8ea2b7ca516745bfeafc49904b496089"),
+    ] {
+        let k = AesKey.new(gcmt_hex(case.0))?
+        let block: Vec<u8> = gcmt_hex(case.1)
+        k.encrypt_ecb(mut block[..])?
+        assert std.enc.hex_str(block) == case.2
+        let soft: Vec<u8> = gcmt_hex(case.1)
+        aes_encrypt_blocks_sw(k.planes, k.rounds().to_u64(), mut soft[..])
+        assert std.enc.hex_str(soft) == case.2
+        k.decrypt_ecb(mut block[..])?
+        assert std.enc.hex_str(block) == case.1
+        k.wipe()
+    }
+}
+
+test "AES-ECB matches NIST SP 800-38A F.1.1, F.1.2, F.1.5 and F.1.6" {
+    for case in [
+        (AES_TEST_KEY128, "3ad77bb40d7a3660a89ecaf32466ef97f5d3d58503b9699de785895a96fdbaaf43b1cd7f598ece23881b00e3ed0306887b0c785e27e8ad3f8223207104725dd4"),
+        (AES_TEST_KEY256, "f3eed1bdb5d2a03c064b5a7e3db181f8591ccb10d410ed26dc5ba74a31362870b6ed21b99ca6f4f9f153e7b1beafed1d23304b7a39f9f3ff067d8d8f9e24ecc7"),
+    ] {
+        let k = AesKey.new(gcmt_hex(case.0))?
+        let data: Vec<u8> = gcmt_hex(AES_TEST_PLAIN)
+        k.encrypt_ecb(mut data[..])?
+        assert std.enc.hex_str(data) == case.1
+        let soft: Vec<u8> = gcmt_hex(AES_TEST_PLAIN)
+        aes_encrypt_blocks_sw(k.planes, k.rounds().to_u64(), mut soft[..])
+        assert std.enc.hex_str(soft) == case.1
+        k.decrypt_ecb(mut data[..])?
+        assert std.enc.hex_str(data) == AES_TEST_PLAIN
+        k.wipe()
+    }
+}
+
+test "AES-CBC matches NIST SP 800-38A F.2.1, F.2.2, F.2.5 and F.2.6 and leaves the last ciphertext block in iv" {
+    for case in [
+        (AES_TEST_KEY128, "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b273bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7"),
+        (AES_TEST_KEY256, "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b"),
+    ] {
+        let k = AesKey.new(gcmt_hex(case.0))?
+        let last: view str = case.1[96..128]
+        let data: Vec<u8> = gcmt_hex(AES_TEST_PLAIN)
+        let iv = aes_test_iv(AES_TEST_CBC_IV)
+        k.encrypt_cbc(mut iv, mut data[..])?
+        assert std.enc.hex_str(data) == case.1
+        assert std.enc.hex_str(iv) == last
+        let soft: Vec<u8> = gcmt_hex(AES_TEST_PLAIN)
+        let soft_iv = aes_test_iv(AES_TEST_CBC_IV)
+        aes_cbc_encrypt_sw(k.planes, k.rounds().to_u64(), mut soft_iv, mut soft[..])
+        assert std.enc.hex_str(soft) == case.1
+        assert std.enc.hex_str(soft_iv) == last
+        let back_iv = aes_test_iv(AES_TEST_CBC_IV)
+        k.decrypt_cbc(mut back_iv, mut data[..])?
+        assert std.enc.hex_str(data) == AES_TEST_PLAIN
+        assert std.enc.hex_str(back_iv) == last
+        k.wipe()
+    }
+}
+
+test "AES-CTR matches NIST SP 800-38A F.5.1, F.5.2, F.5.5 and F.5.6 on every path" {
+    let plain: Vec<u8> = gcmt_hex(AES_TEST_PLAIN)
+    let iv = aes_test_iv(AES_TEST_CTR_IV)
+    for case in [
+        (AES_TEST_KEY128, "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff5ae4df3edbd5d35e5b4f09020db03eab1e031dda2fbe03d1792170a0f3009cee"),
+        (AES_TEST_KEY256, "601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c52b0930daa23de94ce87017ba2d84988ddfc9c58db67aada613c2dd08457941a6"),
+    ] {
+        let k = AesKey.new(gcmt_hex(case.0))?
+        for path in aes_test_paths(k) {
+            let sealed = aes_test_ctr_once(path, k, iv, plain)
+            assert std.enc.hex_str(sealed) == case.1
+            assert std.enc.hex_str(aes_test_ctr_once(path, k, iv, sealed)) == AES_TEST_PLAIN
+        }
+        k.wipe()
+    }
+}
+
+priv fn check_ctr_carry(key: str, start: str, after: str, sealed: str, plain: [u8]) fails { AesError } {
+    let k = AesKey.new(gcmt_hex(key))?
+    let iv = aes_test_iv(start)
+    for path in aes_test_paths(k) {
+        let data = plain.to_vec()
+        let c = AesCtr.new(iv)
+        aes_test_ctr_xor(path, k, mut c, mut data[..])
+        assert std.enc.hex_str(data) == sealed
+        assert std.enc.hex_str(c.counter) == after
+        assert c.used == 5u8
+    }
+    k.wipe()
+}
+
+test "AES-CTR carries the whole 128-bit counter past bits 32, 64 and 96 and wraps at all ones like openssl" {
+    // (initial counter block, counter block seven blocks later, AES-128 and AES-256 output for 117 noise bytes)
+    let plain = aes_test_noise(117, 3)
+    for case in [
+        ("a0a1a2a3a4a5a6a7a8a9aaabfffffffe", "a0a1a2a3a4a5a6a7a8a9aaac00000005",
+            "6d500590bd616b80a36f74e2fa7efe65cd88a329f3233dce9bb5eed9bd48e3d91c4cd10cdf33e4f4f65848b7b133acdac261acc31afd6979761435ad4ec01842f919b76687927050c5d330ea0076999399c8522744b775f938ad42ff165c1d10e0f35037fd49edbc1edd6e474f2a3507eba97d836e",
+            "5cf7bbe96ad98645705d55fb529d321b64aa8970476a4f277d0b334c8ca0eafeaa9cb144dc92ce3c8b878b515fa0a7bc8ee16a45b6f6c4d864af49e87aedb93e5bf76195209e570f3b5529c0854ec122e875eb17782685523aaa0cb82e45f6fa256f51bfa5b995437f2f297f36b325ec8b4048009b"),
+        ("b0b1b2b3b4b5b6b7fffffffffffffffe", "b0b1b2b3b4b5b6b80000000000000005",
+            "d307a71dace3a38e43fe6fc26473898eeebe7f6995bd9bb5a613396749933b5e3f9b8c1bd08297bdc92d34b5754404c482afeabfd4baf1349e1c6a645726c5dfe83a919261a11c4937e72005485498ca2dcb49fb248d19998877d5cf57c9d35244daf3d8e4bdc0c141917032b13543f3c1bee1553a",
+            "1dc4a6a7ae64620f3e686635562289d92a95d3d0ec88ef1ad254c33812d317e3d30cda38e7442ad7000d6c7fb7e77d59d9ed4bca903af054f1080d224b76fa770509aa9e3986b649e316c977fda98433b79786a10369b451e72bd0b1e563b311355176952fd46422a0f5057493e9145aa3f7c686d6"),
+        ("ffffffffffffffffffffffffffffffff", "00000000000000000000000000000006",
+            "508a91b4110609dac55a74bd7a9d2bb3c3ab91942c6deaa2910c1ccd91dd316cf62da33c2e09e84a3dc5a9d4cbd82720121cefacb5e5d8da09028761d07f33432e9adb8894aac41deee05dada878ae28c196bf8bb85ddead7485b4d26896c28dc0e5b32d91bb68f3668d62850bf81d8e22d7abf3ec",
+            "e1443e949bababf056ac0e6928fee1d35b340c19a21a05c7b803a04a6bd6cd57302ac02111c249ee53e663bda2941902922de28e8ec0e80d0ff389d99444e4d9200b98ae474918d9cf8123224793b7834a71866e005a58dd6464e703482aff85078a577fb1a30ec47873a00160fcce289ba9450627"),
+        ("c0c1c2c3fffffffffffffffffffffffd", "c0c1c2c4000000000000000000000004",
+            "ddb86c24c5e805c792c2e291ac82c81d5ec553e7c126b96ea15ce04fa8ba58d012ca93a5fc4308df39df2b27701880c29cab6d7720e1592950b4d50c00a846a96fb7c93be90d0a46537618397c454190112b61a465197918ff192005869c6bff0942542a595e15d90c818af30e5e26def73300d599",
+            "d3f47738b580c0a7422c4c03ad40eea672e3e5cb0c9edc246e803e493ce77910a5dbad505912ad8c3e2b64ec201ec9e1c716d938c6289778be2da6ddd79a2bc05efe55ee1ba57805a5fc8c5517c71ea4eecfac228306dfd7bca49705b3b9f6d9d252cb230998139b8cdd1b4b6f21068f614502e212"),
+    ] {
+        check_ctr_carry(AES_TEST_KEY128, case.0, case.1, case.2, plain)?
+        check_ctr_carry(AES_TEST_KEY256, case.0, case.1, case.3, plain)?
+    }
+}
+
+priv fn check_ctr_digest(key: str, start: str, digest: str, plain: [u8]) fails { AesError } {
+    let k = AesKey.new(gcmt_hex(key))?
+    let iv = aes_test_iv(start)
+    for path in aes_test_paths(k) {
+        assert std.enc.hex_str(sha256(aes_test_ctr_once(path, k, iv, plain))) == digest
+    }
+    k.wipe()
+}
+
+test "AES-CTR over 70000 bytes crossing each carry matches openssl on every path" {
+    // (initial counter block, SHA-256 of the AES-128 output, SHA-256 of the AES-256 output)
+    let plain = aes_test_noise(70000, 11)
+    for case in [
+        ("00112233445566778899aabbfffffff0", "55b5d0baffbbf40cde6b412a355997936623a69809feb18f96e215908bd53e43", "48629731fbfbca1a2c3800d8e27eb3a9c115414c8baced03648fb2235b179793"),
+        ("0011223344556677fffffffffffff800", "87635d7b00d63797593b546f4bd6880138cb4606d8cf187e2d444feec8294490", "a8f572c487b9be115d32ab203ab244712f7e518ca25dd2a70fcbdeba367af4f9"),
+        ("fffffffffffffffffffffffffffffe00", "d2cdd93008ee5733e4e34b5d1a3fb11c98ae1154267d6ee23be900ffe3d6673c", "10aaf722a494bf40e918a23c72f8cc8b267e13d0c7db010c92997d3e62b2b918"),
+        ("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", "81e8fcda4959558173d598252c5a6557c71d34f4c9edceb68b220ade4cf4ee92", "2513769a9f452d05e284c173be782829756f38f753da6d96d1e10eb0ff8d2d7b"),
+    ] {
+        check_ctr_digest(AES_TEST_KEY128, case.0, case.1, plain)?
+        check_ctr_digest(AES_TEST_KEY256, case.0, case.2, plain)?
+    }
+}
+
+priv fn check_ctr_pieces(k: AesKey, mut rng: std.rand.Rng, len: u64) {
+    let iv = aes_test_draw_iv(mut rng)
+    let plain = aes_test_noise(len, rng.below(1000))
+    let whole = plain.clone()
+    let c = AesCtr.new(iv)
+    c.xor(k, mut whole[..])
+    for path in aes_test_paths(k) {
+        let pieces = plain.clone()
+        let pc = AesCtr.new(iv)
+        let at: u64 = 0
+        while at < len {
+            let cap = AES_TEST_PIECE_MAX[rng.below(AES_TEST_PIECE_MAX.len())]
+            let n = std.num.min<u64>(len - at, rng.below(cap + 1))
+            aes_test_ctr_xor(path, k, mut pc, mut pieces[at..at + n])
+            at += n
+        }
+        aes_test_ctr_xor(path, k, mut pc, mut pieces[len..len])
+        assert std.bytes.eq(pieces, whole)
+        assert std.bytes.eq(pc.counter, c.counter)
+        assert pc.used == c.used
+    }
+}
+
+test "AES-CTR in random pieces, cut inside blocks too, equals one call on every path" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let k128 = AesKey.new(gcmt_hex(AES_TEST_KEY128))?
+    let k256 = AesKey.new(gcmt_hex(AES_TEST_KEY256))?
+    for len in [0u64, 1, 15, 16, 17, 63, 64, 65, 1000, 70000] {
+        check_ctr_pieces(k128, mut rng, len)
+        check_ctr_pieces(k256, mut rng, len)
+    }
+    k128.wipe()
+    k256.wipe()
+}
+
+test "AES-CTR cut in two at every offset equals one call, across the 32-bit and 128-bit wraps, on every path" {
+    // 85 bytes from two blocks before each wrap: the cut visits every position of the blocks on
+    // both sides of the carry, block edges and the empty first and last piece included.
+    let len: u64 = 85
+    let plain = aes_test_noise(len, 23)
+    for key in [AES_TEST_KEY128, AES_TEST_KEY256] {
+        let k = AesKey.new(gcmt_hex(key))?
+        for start in ["00112233445566778899aabbfffffffe", "fffffffffffffffffffffffffffffffe"] {
+            let iv = aes_test_iv(start)
+            let whole = plain.clone()
+            let c = AesCtr.new(iv)
+            c.xor(k, mut whole[..])
+            for path in aes_test_paths(k) {
+                for cut in 0..len + 1 {
+                    let pieces = plain.clone()
+                    let pc = AesCtr.new(iv)
+                    aes_test_ctr_xor(path, k, mut pc, mut pieces[0..cut])
+                    aes_test_ctr_xor(path, k, mut pc, mut pieces[cut..len])
+                    assert std.bytes.eq(pieces, whole)
+                    assert std.bytes.eq(pc.counter, c.counter)
+                    assert pc.used == c.used
+                }
+            }
+        }
+        k.wipe()
+    }
+}
+
+test "hardware and bit-sliced AES-CTR give the same bytes and position, or hardware declines and changes nothing" {
+    for key in [AES_TEST_KEY128, AES_TEST_KEY256] {
+        let k = AesKey.new(gcmt_hex(key))?
+        let rounds = k.rounds().to_u64()
+        for start in [
+            AES_TEST_CTR_IV,
+            "00112233445566778899aabbfffffffe",
+            "0011223344556677ffffffffffffffc0",
+            "fffffffffffffffffffffffffffffff1",
+            "ffffffffffffffffffffffffffffffff",
+        ] {
+            let iv = aes_test_iv(start)
+            for len in [0u64, 1, 15, 16, 17, 63, 64, 65, 1000, 1023, 1024, 1025, 4097, 70000] {
+                let plain = aes_test_noise(len, len)
+                let soft = plain.clone()
+                let sc = AesCtr.new(iv)
+                aes_ctr_xor_sw(k.planes, rounds, mut sc, mut soft[..])
+                let hard = plain.clone()
+                let hc = AesCtr.new(iv)
+                let ran = aes_ctr_xor_hw(k.rk[0..16 * (rounds + 1)], mut hc, mut hard[..])
+                assert ran == k.has_hw()
+                if ran {
+                    assert std.bytes.eq(hard, soft)
+                    assert std.bytes.eq(hc.counter, sc.counter)
+                    assert hc.used == sc.used
+                } else {
+                    assert std.bytes.eq(hard, plain)
+                    assert std.bytes.eq(hc.counter, iv)
+                    assert hc.used == 0u8
+                }
+            }
+        }
+        k.wipe()
+    }
+}
+
+test "the CTR position steps through block, 32-bit, 64-bit and 128-bit boundaries" {
+    let c = AesCtr.new(aes_test_iv("000000000000000000000000fffffffe"))
+    aes_ctr_advance(mut c, 15)
+    assert std.enc.hex_str(c.counter) == "000000000000000000000000fffffffe" && c.used == 15u8
+    aes_ctr_advance(mut c, 1)
+    assert std.enc.hex_str(c.counter) == "000000000000000000000000ffffffff" && c.used == 0u8
+    aes_ctr_advance(mut c, 17)
+    assert std.enc.hex_str(c.counter) == "00000000000000000000000100000000" && c.used == 1u8
+    aes_ctr_advance(mut c, 15)
+    assert std.enc.hex_str(c.counter) == "00000000000000000000000100000001" && c.used == 0u8
+    let far = AesCtr.new(aes_test_iv("00000000000000ffffffffffffffffff"))
+    aes_ctr_advance(mut far, 16)
+    assert std.enc.hex_str(far.counter) == "00000000000001000000000000000000" && far.used == 0u8
+    let wide = AesCtr.new([0u8; 16])
+    aes_ctr_advance(mut wide, (1u64 << 36) + 5)
+    assert std.enc.hex_str(wide.counter) == "00000000000000000000000100000000" && wide.used == 5u8
+    aes_ctr_advance(mut wide, std.u64.MAX)
+    assert std.enc.hex_str(wide.counter) == "00000000000000001000000100000000" && wide.used == 4u8
+    let top = AesCtr.new([0xffu8; 16])
+    aes_ctr_advance(mut top, 32)
+    assert std.enc.hex_str(top.counter) == "00000000000000000000000000000001" && top.used == 0u8
+}
+
+priv fn check_ecb_batches(key: str, plain: [u8], sealed: [u8]) fails { AesError } {
+    let k = AesKey.new(gcmt_hex(key))?
+    for blocks in [1u64, 2, 15, 16, 17, 31, 32, 33] {
+        let n: u64 = 16 * blocks
+        let data = sealed[0..n].to_vec()
+        k.decrypt_ecb(mut data[..])?
+        assert std.bytes.eq(data, plain[0..n])
+        k.encrypt_ecb(mut data[..])?
+        assert std.bytes.eq(data, sealed[0..n])
+        let soft = plain[0..n].to_vec()
+        aes_encrypt_blocks_sw(k.planes, k.rounds().to_u64(), mut soft[..])
+        assert std.bytes.eq(soft, sealed[0..n])
+        // The same blocks in other lanes: start the batch one block late.
+        let late = sealed[sealed.len - n..sealed.len].to_vec()
+        k.decrypt_ecb(mut late[..])?
+        assert std.bytes.eq(late, plain[plain.len - n..plain.len])
+    }
+    k.wipe()
+}
+
+test "AES-ECB decrypts and encrypts 1, 2, 15, 16, 17, 31, 32 and 33 blocks like openssl" {
+    // 33 distinct blocks of noise, so every tail length of the sixteen-block batch loop runs.
+    let plain = aes_test_noise(528, 5)
+    check_ecb_batches(AES_TEST_KEY128, plain, aes_test_hex([
+        "1fcdb91c7a5d484394f1ad2e4e59d9832b230f40205b0d4216e821b1c86db8f7a1880c2d581e572c55ee89338e02fb68",
+        "45a1b12b86fa446a42c938457acfb78928db39bf895d19ecd6b5e1db023b5c95f05700552f8e5f97bd081ac2d8f0fe98",
+        "51a4a6be0ca4cd30059737deeaa8374af49fa87e627cf31335399bce1613493fe70efc44e51a3338e1cb350aa77933bd",
+        "6318126794b1dd198b31c943ae5d6192d91aa2b85a8911fd110b78b42670236ef7e0a85f711c210318038156a82947f9",
+        "82f44174e9ae0715c2b7296a821a97ce7a501b70d2638ae4566546db519edabbf0fc42e6a9e43e72ba32a6a4d87b5662",
+        "0ae23cb4486557c5ebc8513257c02ea417f77c7dd65c38766406d5bbe55905ee8c6f43df3f945903df0132eead59de80",
+        "88f8f70430e3346b06a11a01380f40cf4f2ddad00d8cc355ad789bc4c3d92761a89091fa9a28f9937af78d0beede3ee6",
+        "fa1c65d3c6941fecfbc81e9fe03d14a8b8c751b37e07000f7256bddfbced8c8208131f6e200f3840209dd2166e8ca495",
+        "8baaea061d59852c83a0fa0f2caec16eea92f9a70bb3e4b915ed5aac0746f545c7b7be4595133883edd2e6f5ecaed237",
+        "1ee67fb595a4d4a4c1d286b6f83b91651dd7dfacb2e4b4de7fdee7a4ea694a3073f84aa23e083998eaa6f2ff498aa770",
+        "1707cd2a0e3703cbf5b2a9e2d2888b6b981abd22996896688bd4c4beb24745499ba0c674f24340e8670127012012bae1",
+    ]))?
+    check_ecb_batches(AES_TEST_KEY256, plain, aes_test_hex([
+        "44e1dd33e5e4e672616a1cd938e3c27cbef1e2cdfca415207827aaa2ddf162d7a324b0359dc518e6b35fede30f9b15b7",
+        "4329b6187848b25deea883f037b2ae3d5ce39a076fecd1212506cde65405cc99e4f70918d787a369da2c183c15fc5579",
+        "4d36aef29c32f211171b01108a2dd0648fc3f22578d4943c9f1362803582d8ecdf71ec9694f6fd58db2f44d62df9e06d",
+        "5998a79a83c406f05b10ee65b8406c17ffe0cf9bc3818cf07f44b2893742301c1d5031f87988b52e31cfe68b2df240c3",
+        "1751ffd48202a4125c5ce71e3bd79c75533e39bfb066e4c2333e6867ac3071cd595102659538ac3562be8ad37066b249",
+        "229d9531a02d98ca95e014ebf80674269eb51a3ef804d7040ddee5926b10029664083ca841b7ba08b5038092ef6f04d1",
+        "bd17bc1b6ce5f8b28e828b314dbe5ac2285ec0da6323e37a8de2837a2282f5eb9cdab40a17c295aaef5ca35e64950e83",
+        "c4a214e57cceee8822508aabdd6a93c95969c8f460a10d1305ed541676b1939319141ffafd6a11d43e2d37dbf6c23a89",
+        "457ad0e40f9d6f9e29494575e078e81def42dacbea3445a2c5cd1a438795d97f034652df0be9928c5163fa9ff4bc4159",
+        "2aa8e41f31c6107b24116cb23449e2ea24175ce2b46ebca13f0699c063f317b57bcd936551162e762ed8b2e80bce3b3f",
+        "404b4aaf8499024134f81319d37ca1896f425349c07b5496f5c41b900d935acc4535c96143be293e472da63017cfcdd9",
+    ]))?
+}
+
+test "AES-ECB over 64 KiB matches openssl and decrypts back" {
+    let plain = aes_test_noise(65536, 13)
+    for case in [
+        (AES_TEST_KEY128, "6c6dc6cf1cef18379cbf82e6a9b7d623929f76d3b329a8a8bf11389849fe5f8f"),
+        (AES_TEST_KEY256, "0e6f97219f42ff08d4a5e1014e7f0d1af3a17170b0c0cd078ed4ad459592dc79"),
+    ] {
+        let k = AesKey.new(gcmt_hex(case.0))?
+        let data = plain.clone()
+        k.encrypt_ecb(mut data[..])?
+        assert std.enc.hex_str(sha256(data)) == case.1
+        let soft = plain.clone()
+        aes_encrypt_blocks_sw(k.planes, k.rounds().to_u64(), mut soft[..])
+        assert std.bytes.eq(soft, data)
+        k.decrypt_ecb(mut data[..])?
+        assert std.bytes.eq(data, plain)
+        k.wipe()
+    }
+}
+
+test "AES-CBC decrypt inverts encrypt and hands on the last ciphertext block at every length" {
+    for key in [AES_TEST_KEY128, AES_TEST_KEY256] {
+        let k = AesKey.new(gcmt_hex(key))?
+        for len in [16u64, 32, 48, 256, 272, 4096, 65552] {
+            let plain = aes_test_noise(len, len + 1)
+            let data = plain.clone()
+            let iv = aes_test_iv(AES_TEST_CBC_IV)
+            k.encrypt_cbc(mut iv, mut data[..])?
+            assert !std.bytes.eq(data, plain)
+            let last = data[len - 16..len].to_vec()
+            assert std.bytes.eq(iv, last)
+            let back_iv = aes_test_iv(AES_TEST_CBC_IV)
+            k.decrypt_cbc(mut back_iv, mut data[..])?
+            assert std.bytes.eq(data, plain)
+            assert std.bytes.eq(back_iv, last)
+        }
+        k.wipe()
+    }
+}
+
+priv fn check_cbc_chain(k: AesKey, mut rng: std.rand.Rng) fails { AesError } {
+    let len: u64 = 16 * (1 + rng.below(90))
+    let plain = aes_test_noise(len, rng.below(1000))
+    let iv0 = aes_test_draw_iv(mut rng)
+    let whole = plain.clone()
+    let iv = iv0
+    k.encrypt_cbc(mut iv, mut whole[..])?
+    let pieces = plain.clone()
+    let piece_iv = iv0
+    let at: u64 = 0
+    while at < len {
+        let n: u64 = 16 * std.num.min<u64>((len - at) / 16, rng.below(24))
+        k.encrypt_cbc(mut piece_iv, mut pieces[at..at + n])?
+        at += n
+    }
+    assert std.bytes.eq(pieces, whole)
+    assert std.bytes.eq(piece_iv, iv)
+    let soft = plain.clone()
+    let soft_iv = iv0
+    aes_cbc_encrypt_sw(k.planes, k.rounds().to_u64(), mut soft_iv, mut soft[..])
+    assert std.bytes.eq(soft, whole)
+    assert std.bytes.eq(soft_iv, iv)
+    let once = whole.clone()
+    let once_iv = iv0
+    k.decrypt_cbc(mut once_iv, mut once[..])?
+    assert std.bytes.eq(once, plain)
+    assert std.bytes.eq(once_iv, iv)
+    let back_iv = iv0
+    at = 0
+    while at < len {
+        let n: u64 = 16 * std.num.min<u64>((len - at) / 16, rng.below(40))
+        k.decrypt_cbc(mut back_iv, mut whole[at..at + n])?
+        at += n
+    }
+    assert std.bytes.eq(whole, plain)
+    assert std.bytes.eq(back_iv, iv)
+}
+
+test "AES-CBC chained across calls equals one call in both directions" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let k128 = AesKey.new(gcmt_hex(AES_TEST_KEY128))?
+    let k256 = AesKey.new(gcmt_hex(AES_TEST_KEY256))?
+    for _round in 0..6 {
+        check_cbc_chain(k128, mut rng)?
+        check_cbc_chain(k256, mut rng)?
+    }
+    k128.wipe()
+    k256.wipe()
+}
+
+priv fn check_cbc_bytes(key: str, plain: [u8], sealed: [u8]) fails { AesError } {
+    let k = AesKey.new(gcmt_hex(key))?
+    let data = plain.to_vec()
+    let iv = aes_test_iv(AES_TEST_CBC_IV)
+    k.encrypt_cbc(mut iv, mut data[..])?
+    assert std.bytes.eq(data, sealed)
+    let soft = plain.to_vec()
+    let soft_iv = aes_test_iv(AES_TEST_CBC_IV)
+    aes_cbc_encrypt_sw(k.planes, k.rounds().to_u64(), mut soft_iv, mut soft[..])
+    assert std.bytes.eq(soft, sealed)
+    let back = sealed.to_vec()
+    let back_iv = aes_test_iv(AES_TEST_CBC_IV)
+    k.decrypt_cbc(mut back_iv, mut back[..])?
+    assert std.bytes.eq(back, plain)
+    assert std.bytes.eq(back_iv, sealed[sealed.len - 16..sealed.len])
+    k.wipe()
+}
+
+test "AES-CBC over 17 blocks matches openssl byte for byte in both directions" {
+    let plain = aes_test_noise(272, 9)
+    check_cbc_bytes(AES_TEST_KEY128, plain, aes_test_hex([
+        "5b0ce8ba83691b0585e54d68c9577844e675280e9320fa7208bd3be95930b3146c0aeb8cbfc916b83c7eb89d20630a58",
+        "a9ab3b59d1842324af5842664d95aafcb9c4e0ef92a0577c1c0c493027bd3616a396903f481d75135438a31f985fccd8",
+        "a1837b31f6ba9e03abef990558d1d3f025871c4603324440ed8b73147d2538a1cd1dc3ac3e1b5461fc9170bf46a8797e",
+        "bf010ff929aa272fececf68a72f9187c0db90307b19e11e8bbb43843fc496e4731205efa1b7eb9d77132d02d230cb4ef",
+        "13af8ccfdf661b80a171923fc9c4b9e3ee5ce42aea57c6ecbdd564a3d48335aa285ddc657388b0772899d6ed15388852",
+        "c9363e2a90e3ef22822f6b25cc665d6ace6512c8904f0b40f8fb3bd1b75899df",
+    ]))?
+    check_cbc_bytes(AES_TEST_KEY256, plain, aes_test_hex([
+        "7446f2cdbf5dbe2514aaf395cc79fdf311fb0c3ece86263a32582c8611f11394a73731987dd7f6d7f4e8d25b546ac6fa",
+        "12771b8459a7b2cc6cbfd6fd72e7f7caa6b0c44a38c2f51232753d4e5c81ce9a59d361e656c7df7313a4fb1d69d53e5e",
+        "f08bdbb0944df7da8a604ba032063bbaefe9bd2575354952442b452e5b1dd444cac1fc2781ec7cf942e85a4825979b89",
+        "e3fc8aea0d0c86d7fd320d518b83546d67320a1031b07ce61143d9b42df4c71c60c2953f046b1946022a73a5ee73dd4d",
+        "df4a69a77bb7164e43aadfcd49a74564721f46574a7e7dffb7a00d362dbd73ec48612b8428d87b27d142ff966b47d603",
+        "6353861c9114ae901e08a15d2af9466e5985bcc0a3d266954345a5398901b4ec",
+    ]))?
+}
+
+test "AES-CBC over 4096 and 65552 bytes matches openssl and decrypts back" {
+    // (key, length, SHA-256 of the openssl ciphertext, its last block)
+    for case in [
+        (AES_TEST_KEY128, 4096u64, "94acb1713d1eb8548ea19a189a010660257285bb6ba3b4ce505f289d86fe2ab8", "5d2d6fadb35f291bc095b08f20a49c42"),
+        (AES_TEST_KEY256, 4096u64, "a78b51faa98df1cd2fc391778ce368136825f4ec652ceb44a6704a16274092f1", "ab23580a48f7f98c0485ba88cc46af66"),
+        (AES_TEST_KEY128, 65552u64, "66fa7074f9e037ba37293158a97baa274d516ab65afad073e234368c9a7e9dd4", "72dcf6a3a11f18befe84d83574feabc5"),
+        (AES_TEST_KEY256, 65552u64, "9f51149ab025bd2bb40d22c1c1c4b34f5cc4c58dd239a86b022fdaa7d16796de", "c9f0236d3ef91eb873dff1f2d1b40108"),
+    ] {
+        let k = AesKey.new(gcmt_hex(case.0))?
+        let plain = aes_test_noise(case.1, 7)
+        let data = plain.clone()
+        let iv = aes_test_iv(AES_TEST_CBC_IV)
+        k.encrypt_cbc(mut iv, mut data[..])?
+        assert std.enc.hex_str(sha256(data)) == case.2
+        assert std.enc.hex_str(iv) == case.3
+        if case.1 == 4096 {
+            let soft = plain.clone()
+            let soft_iv = aes_test_iv(AES_TEST_CBC_IV)
+            aes_cbc_encrypt_sw(k.planes, k.rounds().to_u64(), mut soft_iv, mut soft[..])
+            assert std.bytes.eq(soft, data)
+        }
+        let back_iv = aes_test_iv(AES_TEST_CBC_IV)
+        k.decrypt_cbc(mut back_iv, mut data[..])?
+        assert std.bytes.eq(data, plain)
+        assert std.enc.hex_str(back_iv) == case.3
+        k.wipe()
+    }
+}
+
+test "ECB and CBC fail PartialBlock off the block size, leaving data and iv untouched, and accept empty data" {
+    let k = AesKey.new(gcmt_hex(AES_TEST_KEY128))?
+    for len in [1u64, 15, 17, 31, 255, 257, 4095] {
+        let plain = aes_test_noise(len, 1)
+        let data = plain.clone()
+        let iv = aes_test_iv(AES_TEST_CBC_IV)
+        assert try { k.encrypt_ecb(mut data[..])?; false } catch { AesError.PartialBlock => true, err => fail err }
+        assert try { k.decrypt_ecb(mut data[..])?; false } catch { AesError.PartialBlock => true, err => fail err }
+        assert try { k.encrypt_cbc(mut iv, mut data[..])?; false } catch { AesError.PartialBlock => true, err => fail err }
+        assert try { k.decrypt_cbc(mut iv, mut data[..])?; false } catch { AesError.PartialBlock => true, err => fail err }
+        assert std.bytes.eq(data, plain)
+        assert std.enc.hex_str(iv) == AES_TEST_CBC_IV
+    }
+    let none: Vec<u8> = []
+    let iv = aes_test_iv(AES_TEST_CBC_IV)
+    k.encrypt_ecb(mut none[..])?
+    k.decrypt_ecb(mut none[..])?
+    k.encrypt_cbc(mut iv, mut none[..])?
+    k.decrypt_cbc(mut iv, mut none[..])?
+    assert none.len() == 0
+    assert std.enc.hex_str(iv) == AES_TEST_CBC_IV
+    k.wipe()
+}
+
+test "AesKey.new fails InvalidKeyLength for every length but 16 and 32, AES-192 included" {
+    for len in [0u64, 1, 15, 17, 24, 31, 33, 64] {
+        let raw: Vec<u8> = Vec.filled(len, 0x01u8)
+        assert try { let _ = AesKey.new(raw)?; false } catch { AesError.InvalidKeyLength => true, err => fail err }
+    }
+}
+
+test "AesKey expands FIPS 197 round keys, wipes in place, moves through Wipe and redacts Show" {
+    let raw128: Vec<u8> = gcmt_hex(AES_TEST_KEY128)
+    let raw256: Vec<u8> = gcmt_hex(AES_TEST_KEY256)
+    let k128 = AesKey.new(raw128)?
+    assert k128.rounds() == 10u8 && !k128.is_wiped()
+    assert std.bytes.eq(k128.rk[0..176], gcmt_soft_expand(raw128)[0..176])
+    for i in 176..240 { assert k128.rk[i] == 0u8 }
+    let k256 = AesKey.new(raw256)?
+    assert k256.rounds() == 14u8 && !k256.is_wiped()
+    assert std.bytes.eq(k256.rk, gcmt_soft_expand(raw256))
+    assert "$k256" == "<REDACTED>"
+
+    let moved: AesKey = Wipe.wipe_blank()
+    assert moved.is_wiped() && moved.rounds() == 0u8
+    Wipe.wipe_transfer(mut k256, mut moved)
+    assert k256.is_wiped() && k256.rounds() == 0u8
+    assert moved.rounds() == 14u8 && !moved.is_wiped()
+    let block: Vec<u8> = gcmt_hex("6bc1bee22e409f96e93d7e117393172a")
+    moved.encrypt_ecb(mut block[..])?
+    assert std.enc.hex_str(block) == "f3eed1bdb5d2a03c064b5a7e3db181f8"
+
+    moved.wipe()
+    assert moved.is_wiped() && moved.rounds() == 0u8
+    for i in 0..240 { assert moved.rk[i] == 0u8 }
+    for i in 0..3840 { assert moved.planes[i] == 0u8 }
+    assert "$moved" == "<REDACTED>"
+
+    // Clearing `rounds` alone must not read as wiped while key material remains.
+    k128.rounds = 0u8
+    assert !k128.is_wiped()
+    k128.wipe()
+    assert k128.is_wiped()
+}
+
+test "every operation on a wiped AesKey traps with requires_violation" {
+    provide { std.os.Libc, std.test.TrapChild } {
+        std.test.expect_trap_msg("requires_violation", || -> () {
+            let k: AesKey = Wipe.wipe_blank()
+            let block: [u8; 16] = [0u8; 16]
+            k.encrypt_ecb(mut block) ?? ()
+        })
+        std.test.expect_trap_msg("requires_violation", || -> () {
+            let k: AesKey = Wipe.wipe_blank()
+            let block: [u8; 16] = [0u8; 16]
+            k.decrypt_ecb(mut block) ?? ()
+        })
+        std.test.expect_trap_msg("requires_violation", || -> () {
+            let k: AesKey = Wipe.wipe_blank()
+            let block: [u8; 16] = [0u8; 16]
+            let iv: [u8; 16] = [0u8; 16]
+            k.encrypt_cbc(mut iv, mut block) ?? ()
+        })
+        std.test.expect_trap_msg("requires_violation", || -> () {
+            let k: AesKey = Wipe.wipe_blank()
+            let block: [u8; 16] = [0u8; 16]
+            let iv: [u8; 16] = [0u8; 16]
+            k.decrypt_cbc(mut iv, mut block) ?? ()
+        })
+        std.test.expect_trap_msg("requires_violation", || -> () {
+            let k: AesKey = Wipe.wipe_blank()
+            let block: [u8; 16] = [0u8; 16]
+            let c = AesCtr.new([0u8; 16])
+            c.xor(k, mut block)
+        })
+        std.test.expect_trap_msg("requires_violation", || -> () {
+            let k: AesKey = Wipe.wipe_blank()
+            let _ = k.has_hw()
+        })
+    }
+}

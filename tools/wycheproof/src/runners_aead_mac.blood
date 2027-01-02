@@ -89,6 +89,8 @@ priv fn run_aes_gcm(suite: str, raw: [u8], want_tests: u64) -> Counts {
                     let seal_res = try std.crypto.aes_gcm_seal(key.view_of(), iv.view_of(), aad.view_of(), msg.view_of(), mut re)
                     if seal_res is .Err(_) || !std.bytes.eq(re.view_of(), sealed.view_of()) {
                         note_fail(mut c, suite, tc.tcId, "seal mismatch")
+                    } else if !aes_ctr_matches_gcm(key.view_of(), iv.view_of(), msg.view_of(), ct.view_of()) {
+                        note_fail(mut c, suite, tc.tcId, "AesCtr keystream mismatch")
                     } else {
                         c.passed += 1
                     }

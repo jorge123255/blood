@@ -5,7 +5,10 @@ pub const WYCHEPROOF_REV: str = "cb2308fa39a7451e03405ef4796d62dc9924d82d"
 
 @derive(Copy, Eq)
 pub enum VectorKind {
+    AesCbcHmac,
+    AesCbcPkcs5,
     AesGcm,
+    AesKeyWrap,
     ChaCha20Poly1305,
     ChaCha20Counter,
     X25519,
@@ -48,8 +51,12 @@ pub struct VectorFile {
 }
 
 /// Strictly sorted by `name`.
-pub const MANIFEST: [VectorFile; 52] = [
+pub const MANIFEST: [VectorFile; 56] = [
+    VectorFile { name: "a128cbc_hs256_test.json", kind: .AesCbcHmac, sha256: "ed844579d1ade7195bdcf67369fc2b2112029f185bd46b2d53076dddc607f464", expected_tests: 94, expected_skipped: 0 },
+    VectorFile { name: "a256cbc_hs512_test.json", kind: .AesCbcHmac, sha256: "28fd47c8f3a353dd51e32956c3ab780f231805e7ffc01bf545e234ffd4219391", expected_tests: 94, expected_skipped: 0 },
+    VectorFile { name: "aes_cbc_pkcs5_test.json", kind: .AesCbcPkcs5, sha256: "e45234427e10cf91f27324e52afe8c00906f294dbae061535e2ae13dd300a46a", expected_tests: 216, expected_skipped: 72 },
     VectorFile { name: "aes_gcm_test.json", kind: .AesGcm, sha256: "985e5ecc172e181eaf49e89508b9470dcf478002eb7e8559c707eb42dc97dfe7", expected_tests: 316, expected_skipped: 179 },
+    VectorFile { name: "aes_wrap_test.json", kind: .AesKeyWrap, sha256: "2fdb3661fd8823d1ec50e03886b24066415018975677dff83d83e77f5a51562d", expected_tests: 165, expected_skipped: 93 },
     VectorFile { name: "chacha20_counter_test.json", kind: .ChaCha20Counter, sha256: "9d6f49de8bbcd75f97c41911f8132a44b8b968fcf50129ee7fada261b6f75f01", expected_tests: 42, expected_skipped: 28 },
     VectorFile { name: "chacha20_poly1305_test.json", kind: .ChaCha20Poly1305, sha256: "fe61d25f90e1bde4461d00eafe61049e5f29bd999f36b766df9cda90906ad53d", expected_tests: 325, expected_skipped: 0 },
     VectorFile { name: "ecdh_secp256r1_ecpoint_test.json", kind: .EcdhP256, sha256: "648f16d077caf2400d02331ca51f44744c72c799830c8d0595d0b18b6dd9f886", expected_tests: 355, expected_skipped: 0 },
