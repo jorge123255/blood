@@ -1041,7 +1041,7 @@ test "own_gap_rule carries the LenderKilled case and the local beside the rule, 
     assert (plain & 0xffu32) == own_rule_code(OwnRule.UseUninit) && blood.ownership_gap_local(plain) == .Some(0u32)
 }
 
-test "LoanKind covers all 17 reachable states and arena transitions match prior flag table" {
+test "LoanKind covers all 18 reachable states and arena transitions match prior flag table" {
     let arena = LoanArena { specs: [], as_call: [], stack_mask: [], excl_mask: [] }
     let p0 = compiler.BirPlace { root: 0, projections: [] }
     let p1 = compiler.BirPlace { root: 1, projections: [] }
@@ -1072,9 +1072,10 @@ test "LoanKind covers all 17 reachable states and arena transitions match prior 
             false, true, false, true, false),
         (.Place { exclusive: true, storage: true, forwarded: true },
             false, true, true, true, false),
+        (.Referent { role: .OwnedEntry }, false, false, false, false, false),
     ]
-    assert table.len() == 17
-    let want_call_ids: Vec<u32> = [1, 1, 1, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14, 16, 16]
+    assert table.len() == 18
+    let want_call_ids: Vec<u32> = [1, 1, 1, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14, 16, 16, 1]
     for i in 0..table.len() {
         let (kind, want_stack, want_excl, want_call, want_storage, want_inout) = table[i]
         let id = arena_intern(mut arena, p0, kind)
@@ -1093,7 +1094,7 @@ test "LoanKind covers all 17 reachable states and arena transitions match prior 
         assert arena.as_call[i] == if want_fixed { id } else { std.u32.MAX }
         assert loan_kind_as_call(loan_kind_as_call(kind)) == loan_kind_as_call(kind)
     }
-    // `arena_as_inout_cap` promotes only `Referent { role: .Entry }` on matching `place`, and
+    // `arena_as_inout_cap` promotes only `Referent { role: .Entry | .OwnedEntry }` on matching `place`, and
     // `arena_as_call` strips `InoutCapture` (2) back to `Forwarded` (1).
     for i in 0..table.len() {
         let sid = i.to_u32()
@@ -1102,9 +1103,9 @@ test "LoanKind covers all 17 reachable states and arena transitions match prior 
         assert arena.as_call[i] == want_call_ids[i]
         assert arena_as_inout_cap(mut arena, sid, p1) == call_id
         let same_id = arena_as_inout_cap(mut arena, sid, p0)
-        assert same_id == if i == 0 { 2u32 } else { call_id }
+        assert same_id == if i == 0 || i == 17 { 2u32 } else { call_id }
     }
-    assert arena.specs.len() == 17
+    assert arena.specs.len() == 18
     // Fresh-intern path (not pre-populated) for `arena_as_inout_cap` and `arena_as_call`.
     let fresh = LoanArena { specs: [], as_call: [], stack_mask: [], excl_mask: [] }
     let entry_id = arena_intern(mut fresh, p0, .Referent { role: .Entry })
